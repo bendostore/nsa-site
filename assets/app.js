@@ -307,13 +307,23 @@ const db = {
 
   /* --- équipements (données internes, chargées à l'ouverture de l'onglet) --- */
   async loadEquipment() {
-    const [cats, items, moves] = await Promise.all([
+    const [cats, items] = await Promise.all([
       sb.from("equipment_categories").select("*").order("sort_order").order("name"),
       sb.from("equipment").select("*").order("inventory_code").order("name"),
-      sb.from("equipment_moves").select("*").order("moved_at", { ascending: false }),
     ]);
-    for (const r of [cats, items, moves]) if (r.error) throw r.error;
-    return { categories: cats.data, items: items.data, moves: moves.data };
+    for (const r of [cats, items]) if (r.error) throw r.error;
+    /* Tout l'historique, par paquets de 1000 (limite d'une requête Supabase) :
+       aucun mouvement n'est jamais laissé de côté. */
+    const moves = [];
+    for (let from = 0; ; from += 1000) {
+      const r = await sb.from("equipment_moves").select("*")
+        .order("moved_at", { ascending: false }).order("id", { ascending: false })
+        .range(from, from + 999);
+      if (r.error) throw r.error;
+      moves.push(...r.data);
+      if (r.data.length < 1000) break;
+    }
+    return { categories: cats.data, items: items.data, moves };
   },
   insertCategory(row) { return sb.from("equipment_categories").insert(row); },
   deleteCategory(id) { return sb.from("equipment_categories").delete().eq("id", id); },
@@ -1921,7 +1931,7 @@ function renderCalendarAdminTab(main) {
    - « par quantité » : un total, des sorties et des retours. */
 const EQUIP_CONDITION = { bon: "Bon état", use: "Usé", hs: "Hors service" };
 const EQUIP_TRACKING = { unite: "À l'unité (n° de série)", lot: "Par quantité" };
-let eqView = { cat: "", q: "", show: "all" };
+let eqView = { cat: "", q: "", show: "all", movesLimit: 50 };
 
 function slugify(str) {
   return String(str || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
@@ -2023,7 +2033,7 @@ async function renderEquipmentTab(main) {
       '<div id="eq-list"></div>' +
     '</div>' +
 
-    '<div class="panel"><h3>Derniers mouvements</h3><div id="eq-moves"></div></div>' +
+    '<div class="panel"><div class="eq-hist-head"><h3>Historique des mouvements</h3><button class="btn btn-subtle btn-sm" id="eq-export">Exporter (CSV)</button></div><div id="eq-moves"></div></div>' +
 
     (editable ?
     '<details class="panel eq-cats"><summary><h3 style="display:inline">Catégories ('+categories.length+')</h3></summary>' +
@@ -2118,7 +2128,7 @@ async function renderEquipmentTab(main) {
       renderEquipmentTab(main).then(() => { const s = document.getElementById("eq-search"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } });
     }, 350);
   };
-  document.getElementById("eq-filter-cat").onchange = (e) => { eqView.cat = e.target.value; renderEquipmentTab(main); };
+  document.getElementById("eq-filter-cat").onchange = (e) => { eqView.cat = e.target.value; eqView.movesLimit = 50; renderEquipmentTab(main); };
   document.getElementById("eq-filter-show").onchange = (e) => { eqView.show = e.target.value; renderEquipmentTab(main); };
 
   /* ----- inventaire groupé par catégorie ----- */
@@ -2220,18 +2230,49 @@ async function renderEquipmentTab(main) {
     };
   });
 
-  /* ----- historique ----- */
+  /* ----- historique complet : rien n'est effacé ; il suit les filtres ci-dessus ----- */
   const itemOf = id => items.find(x => x.id === id);
-  document.getElementById("eq-moves").innerHTML = moves.length
-    ? '<table class="staff-table"><thead><tr><th>Date</th><th>Mouvement</th><th>Équipement</th><th>Qté</th><th>Personne / match</th><th>Retour prévu</th><th>Note</th></tr></thead><tbody>' +
-      moves.slice(0, 30).map(m => {
+  const filtered = !!(eqView.cat || q);
+  const visibleIds = new Set(visible.map(it => it.id));
+  const histAll = filtered
+    ? moves.filter(m => visibleIds.has(m.equipment_id) || (q && (m.who || "").toLowerCase().includes(q)))
+    : moves;
+  const shown = histAll.slice(0, eqView.movesLimit);
+  const movesEl = document.getElementById("eq-moves");
+  movesEl.innerHTML = histAll.length
+    ? '<p class="desc">'+histAll.length+' mouvement(s)'+(filtered ? ' pour ce filtre (sur '+moves.length+' au total)' : ' au total')+(shown.length < histAll.length ? ' · '+shown.length+' affichés' : '')+'</p>' +
+      '<table class="staff-table"><thead><tr><th>Date</th><th>Mouvement</th><th>Équipement</th><th>Qté</th><th>Personne / match</th><th>Retour prévu</th><th>Note</th></tr></thead><tbody>' +
+      shown.map(m => {
         const it = itemOf(m.equipment_id);
-        return '<tr><td>'+new Date(m.moved_at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })+'</td>' +
+        return '<tr><td>'+new Date(m.moved_at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })+'</td>' +
           '<td><span class="st-badge'+(m.kind === "retour" ? ' on' : ' warn')+'">'+(m.kind === "sortie" ? "Sortie" : "Retour")+'</span></td>' +
           '<td>'+esc(it ? it.name + (it.inventory_code ? " · " + it.inventory_code : "") : "?")+'</td><td>'+m.quantity+'</td>' +
           '<td>'+esc(m.who || "—")+'</td><td>'+(m.due_at ? fmtShortDate(m.due_at) : "")+'</td><td>'+esc(m.notes || "")+'</td></tr>';
-      }).join("") + '</tbody></table>'
-    : '<p class="empty-note">Aucun mouvement pour le moment.</p>';
+      }).join("") + '</tbody></table>' +
+      (shown.length < histAll.length
+        ? '<div class="eq-more"><button class="btn btn-subtle btn-sm" id="eq-more">Afficher 50 de plus</button><button class="btn btn-ghost btn-sm" id="eq-all">Tout afficher ('+histAll.length+')</button></div>'
+        : '')
+    : '<p class="empty-note">Aucun mouvement'+(filtered ? ' pour ce filtre.' : ' pour le moment.')+'</p>';
+  const moreBtn = document.getElementById("eq-more"), allBtn = document.getElementById("eq-all");
+  if (moreBtn) moreBtn.onclick = () => { eqView.movesLimit += 50; renderEquipmentTab(main); };
+  if (allBtn) allBtn.onclick = () => { eqView.movesLimit = histAll.length; renderEquipmentTab(main); };
+
+  /* Export de tout l'historique filtré, pour l'archiver ou l'ouvrir dans Excel. */
+  document.getElementById("eq-export").onclick = () => {
+    const cell = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const lines = [["Date","Mouvement","Équipement","Code","N° de série","Catégorie","Quantité","Personne / match","Retour prévu","Note"].map(cell).join(";")];
+    histAll.forEach(m => {
+      const it = itemOf(m.equipment_id) || {};
+      lines.push([new Date(m.moved_at).toLocaleString("fr-FR"), m.kind === "sortie" ? "Sortie" : "Retour", it.name || "?", it.inventory_code || "", it.serial_number || "",
+        it.category ? catOf(it.category).name : "", m.quantity, m.who || "", m.due_at || "", m.notes || ""].map(cell).join(";"));
+    });
+    const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "NSA-mouvements-equipements-" + todayIso() + ".csv";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
 }
 
 /* ---------------- ESPACE CADRES : TABLEAU DE BORD ---------------- */

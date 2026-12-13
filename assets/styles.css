@@ -313,3 +313,6 @@
   .eq-cats summary h3::after { content: " \25BE"; color: var(--textDim); font-size: 13px; }
   .eq-cat-list { display: flex; flex-direction: column; gap: 6px; }
   .eq-cat-list .left { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .eq-hist-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .eq-hist-head h3 { margin: 0; }
+  .eq-more { display: flex; gap: 8px; justify-content: center; margin-top: 14px; }
