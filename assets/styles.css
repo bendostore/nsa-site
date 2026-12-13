@@ -132,7 +132,7 @@
   .panel p.desc { color: var(--textDim); font-size: 13px; margin: 0 0 14px; }
   .field-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
   .field-row input, .field-row select { flex: 1 1 200px; }
-  input[type=text], input[type=number], input[type=email], input[type=password], select {
+  input[type=text], input[type=number], input[type=email], input[type=password], input[type=date], input[type=time], select {
     padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surfaceAlt); color: var(--text); font-family: inherit; font-size: 14px;
   }
   .manage-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
@@ -274,3 +274,25 @@
   .tie-pending .btn { margin-left: auto; }
   .dash-stat.alert { border-color: rgba(245,197,66,0.5); }
   .dash-stat.alert b { color: #f5c542; }
+  /* CALENDRIER */
+  .cal-day { margin: 16px 0 8px; font-size: 12.5px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--titleColor); }
+  .cal-day:first-of-type { margin-top: 0; }
+  .cal-row { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 12px; background: var(--surfaceAlt); margin-bottom: 8px; }
+  .cal-row.cancelled { opacity: .55; }
+  .cal-time { min-width: 110px; display: flex; flex-direction: column; }
+  .cal-time b { font-size: 16px; }
+  .cal-time span { color: var(--textDim); font-size: 12.5px; }
+  .cal-teams { flex: 1 1 380px; display: flex; align-items: center; gap: 10px; }
+  .cal-team { flex: 1; display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14.5px; min-width: 0; }
+  .cal-team span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cal-team.right { justify-content: flex-end; text-align: right; }
+  .cal-mid { display: flex; flex-direction: column; align-items: center; min-width: 86px; }
+  .cal-mid small { color: var(--textDim); font-size: 11px; margin-top: 2px; }
+  .cal-vs { color: var(--textDim); font-weight: 800; font-size: 12px; }
+  .cal-score { font-family: 'Arial Black', Impact, sans-serif; font-size: 17px; background: var(--bg2); padding: 4px 12px; border-radius: 8px; }
+  .cal-admin { display: flex; align-items: center; gap: 8px; }
+  .cal-badge { font-size: 12px; font-weight: 800; padding: 4px 10px; border-radius: 999px; background: rgba(245,197,66,0.15); color: #f5c542; }
+  .cal-badge.annule { background: rgba(239,68,68,0.15); color: #f87171; }
+  .cal-badge.termine { background: rgba(34,197,94,0.15); color: #4ade80; }
+  .cal-notes { flex-basis: 100%; color: var(--textDim); font-size: 13px; padding-left: 124px; }
+  @media (max-width: 700px) { .cal-notes { padding-left: 0; } .cal-time { min-width: 0; flex-direction: row; gap: 8px; } }

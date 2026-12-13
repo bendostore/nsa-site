@@ -67,8 +67,8 @@ const state = {
   managePlayersTeamId: null,
   saving: false,
   data: {
-    HIGH_SCHOOL: { teams: [], bracket: emptyBracket(), sliders: [], trophyLogo: null },
-    UNIVERSITY:  { teams: [], bracket: emptyBracket(), sliders: [], trophyLogo: null },
+    HIGH_SCHOOL: { teams: [], bracket: emptyBracket(), sliders: [], trophyLogo: null, matches: [] },
+    UNIVERSITY:  { teams: [], bracket: emptyBracket(), sliders: [], trophyLogo: null, matches: [] },
   },
 };
 function emptyBracket() { return { round16: [], qf: [], sf: [], final: [] }; }
@@ -150,6 +150,7 @@ const STAFF_TABS = [
   ["bracket",       "Match & Bracket", () => can("dir_sport", "chef_sport")],
   ["manage-teams",  "Manage Teams",    () => can("dir_sport", "chef_sport")],
   ["sliders-admin", "Sliders",         () => can("ambassadrice", "coordination")],
+  ["calendar-admin","Calendrier",      () => can("dir_logistique")],
   ["settings",      "Settings",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
@@ -182,7 +183,7 @@ const db = {
       if (r.error) throw r.error;
     }
 
-    COMPS.forEach(c => { state.data[c] = { teams: [], bracket: emptyBracket(), sliders: [], trophyLogo: null }; });
+    COMPS.forEach(c => { state.data[c] = { teams: [], bracket: emptyBracket(), sliders: [], trophyLogo: null, matches: [] }; });
 
     const byTeam = {};
     teamsRes.data.forEach(r => {
@@ -221,6 +222,18 @@ const db = {
     });
     slidersRes.data.forEach(r => {
       state.data[r.competition].sliders.push({ id: r.id, url: r.url, caption: r.caption || "" });
+    });
+
+    /* Calendrier : chargé à part, pour que le site marche même si la table
+       n'existe pas encore (script supabase/05_calendrier.sql pas lancé). */
+    const matchesRes = await sb.from("matches").select("*").order("starts_at", { ascending: true });
+    if (matchesRes.error) console.warn("calendrier indisponible", matchesRes.error.message);
+    else matchesRes.data.forEach(r => {
+      if (!state.data[r.competition]) return;
+      state.data[r.competition].matches.push({
+        id: r.id, tieId: r.tie_id, leg: r.leg, teamAId: r.team_a_id, teamBId: r.team_b_id,
+        startsAt: r.starts_at, venue: r.venue || "", status: r.status || "prevu", notes: r.notes || "",
+      });
     });
 
     const S = {};
@@ -277,6 +290,17 @@ const db = {
     });
     return sb.from("ties").upsert(rows);
   },
+
+  /* --- calendrier --- */
+  insertMatch(m, competition) {
+    return sb.from("matches").insert({
+      id: m.id, competition, tie_id: m.tieId || null, leg: m.leg || null,
+      team_a_id: m.teamAId || null, team_b_id: m.teamBId || null,
+      starts_at: m.startsAt, venue: m.venue, status: m.status, notes: m.notes,
+    });
+  },
+  updateMatch(id, patch) { return sb.from("matches").update(patch).eq("id", id); },
+  deleteMatch(id) { return sb.from("matches").delete().eq("id", id); },
 
   validateTie(id) { return sb.from("ties").update({ validated: true }).eq("id", id); },
 
@@ -574,7 +598,7 @@ function renderHeader() {
 
   const tabsEl = document.getElementById("tabs");
   tabsEl.innerHTML = "";
-  const pub = [["home","Home"],["teams","Teams"],["scorers","Top Scorers"],["assists","Top Assists"]];
+  const pub = [["home","Home"],["calendar","Calendar"],["teams","Teams"],["scorers","Top Scorers"],["assists","Top Assists"]];
   const adm = STAFF_TABS.filter(t => t[2]()).map(t => [t[0], t[1]]);
   const list = isStaff() ? adm.concat(pub) : pub;
   list.forEach(([key,label]) => {
@@ -1734,19 +1758,156 @@ function renderSettingsTab(main) {
   };
 }
 
+/* ---------------- CALENDRIER DES MATCHS ---------------- */
+const MATCH_STATUS = { prevu: "Prévu", reporte: "Reporté", annule: "Annulé", termine: "Terminé" };
+const ROUND_LABELS = { round16: "Huitième", qf: "Quart", sf: "Demie", final: "Finale" };
+function tieLabel(tie) {
+  const a = findTeam(tie.teamAId), b = findTeam(tie.teamBId);
+  return ROUND_LABELS[tie.round] + (tie.round === "final" ? "" : " " + (tie.idx + 1)) +
+    " · " + (a ? a.name : "À désigner") + " – " + (b ? b.name : "À désigner");
+}
+/* Équipes d'un match : celles de la confrontation liée si elle existe
+   (les tours suivants se remplissent avec les vainqueurs), sinon celles saisies. */
+function matchTeams(m) {
+  const tie = m.tieId ? findTieAnywhere(m.tieId) : null;
+  return {
+    tie,
+    a: findTeam(tie && tie.teamAId ? tie.teamAId : m.teamAId),
+    b: findTeam(tie && tie.teamBId ? tie.teamBId : m.teamBId),
+  };
+}
+function matchScore(m, tie) {
+  if (!tie) return null;
+  const leg = m.leg === 2 ? tie.leg2 : tie.leg1;
+  return legComplete(leg) ? leg.scoreA + " - " + leg.scoreB : null;
+}
+function fmtDay(iso) {
+  return new Date(iso).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+}
+function fmtTime(iso) {
+  return new Date(iso).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+}
+function matchRowHtml(m, admin) {
+  const t = matchTeams(m);
+  const score = matchScore(m, t.tie);
+  const stage = t.tie ? ROUND_LABELS[t.tie.round] + (m.leg ? (m.leg === 1 ? " · aller" : " · retour") : "") : "";
+  return '<div class="cal-row'+(m.status === "annule" ? " cancelled" : "")+'" data-id="'+m.id+'">' +
+    '<div class="cal-time"><b>'+fmtTime(m.startsAt)+'</b>'+(m.venue ? '<span>'+esc(m.venue)+'</span>' : '')+'</div>' +
+    '<div class="cal-teams">' +
+      '<div class="cal-team">'+crestHtml(t.a || "?", 30)+'<span>'+esc(t.a ? t.a.name : "À désigner")+'</span></div>' +
+      '<div class="cal-mid">'+(score ? '<b class="cal-score">'+score+'</b>' : '<span class="cal-vs">VS</span>')+(stage ? '<small>'+esc(stage)+'</small>' : '')+'</div>' +
+      '<div class="cal-team right"><span>'+esc(t.b ? t.b.name : "À désigner")+'</span>'+crestHtml(t.b || "?", 30)+'</div>' +
+    '</div>' +
+    (admin
+      ? '<div class="cal-admin"><select class="cal-status">'+Object.keys(MATCH_STATUS).map(k => '<option value="'+k+'"'+(k === m.status ? ' selected' : '')+'>'+MATCH_STATUS[k]+'</option>').join("")+'</select>' +
+        '<button class="icon-btn danger cal-del" title="Supprimer">'+icon("trash",15)+'</button></div>'
+      : (m.status !== "prevu" ? '<span class="cal-badge '+m.status+'">'+MATCH_STATUS[m.status]+'</span>' : '')) +
+    (m.notes ? '<div class="cal-notes">'+esc(m.notes)+'</div>' : '') +
+    '</div>';
+}
+function matchListHtml(list, admin) {
+  if (!list.length) return '';
+  let html = '', day = '';
+  list.forEach(m => {
+    const d = fmtDay(m.startsAt);
+    if (d !== day) { day = d; html += '<div class="cal-day">'+esc(d)+'</div>'; }
+    html += matchRowHtml(m, admin);
+  });
+  return html;
+}
+function renderCalendarTab(main) {
+  const now = Date.now() - 3 * 3600 * 1000;  /* un match reste « à venir » 3 h après le coup d'envoi */
+  const all = cur().matches.slice().sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
+  const upcoming = all.filter(m => new Date(m.startsAt).getTime() >= now && m.status !== "termine");
+  const past = all.filter(m => !upcoming.includes(m)).reverse().slice(0, 12);
+  main.innerHTML =
+    '<div class="section-title"><span class="dot">'+icon("swords",16)+'</span>'+esc(compLabel())+' Calendar</div>' +
+    '<div class="panel"><h3>Prochains matchs</h3>' + (upcoming.length ? matchListHtml(upcoming, false) : '<p class="empty-note">Aucun match programmé pour le moment.</p>') + '</div>' +
+    (past.length ? '<div class="panel"><h3>Matchs passés</h3>' + matchListHtml(past, false) + '</div>' : '');
+}
+function renderCalendarAdminTab(main) {
+  const ties = [];
+  ["round16","qf","sf","final"].forEach(r => cur().bracket[r].forEach(t => ties.push(t)));
+  const teamOpts = '<option value="">Équipe</option>' + cur().teams.map(t => '<option value="'+t.id+'">'+esc(t.name)+'</option>').join("");
+  const list = cur().matches.slice().sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
+  main.innerHTML =
+    '<div class="section-title"><span class="dot">'+icon("swords",16)+'</span>Calendrier '+esc(compLabel())+'</div>' +
+    '<div class="panel"><h3>Programmer un match</h3>' +
+    '<p class="desc">Choisissez une confrontation du tableau : ses équipes et son score s’affichent tout seuls. Ou choisissez deux équipes pour un match hors tableau.</p>' +
+    '<div class="field-row"><select id="cm-tie" style="flex:2 1 320px"><option value="">Hors tableau (choisir les équipes)</option>' +
+      ties.map(t => '<option value="'+t.id+'">'+esc(tieLabel(t))+'</option>').join("") + '</select>' +
+      '<select id="cm-leg" style="flex:0 0 130px"><option value="1">Aller</option><option value="2">Retour</option></select></div>' +
+    '<div class="field-row" id="cm-teams"><select id="cm-a">'+teamOpts+'</select><select id="cm-b">'+teamOpts+'</select></div>' +
+    '<div class="field-row"><input type="date" id="cm-date" required style="flex:0 0 170px"/><input type="time" id="cm-time" value="15:00" style="flex:0 0 120px"/>' +
+      '<input type="text" id="cm-venue" placeholder="Terrain / lieu"/></div>' +
+    '<div class="field-row"><input type="text" id="cm-notes" placeholder="Note (facultatif)"/>' +
+      '<button class="btn btn-primary" id="cm-add">'+icon("plus",15)+' Ajouter au calendrier</button></div>' +
+    '</div>' +
+    '<div class="panel"><h3>Matchs programmés ('+list.length+')</h3>' + (list.length ? matchListHtml(list, true) : '<p class="empty-note">Aucun match programmé.</p>') + '</div>';
+
+  const tieSel = document.getElementById("cm-tie"), legSel = document.getElementById("cm-leg"), teamsRow = document.getElementById("cm-teams");
+  const syncForm = () => {
+    const tie = findTieAnywhere(tieSel.value);
+    teamsRow.style.display = tie ? "none" : "flex";
+    legSel.style.display = tie && !tie.isSingleMatch ? "" : "none";
+  };
+  tieSel.onchange = syncForm; syncForm();
+
+  document.getElementById("cm-add").onclick = async () => {
+    const date = document.getElementById("cm-date").value, time = document.getElementById("cm-time").value || "00:00";
+    if (!date) { toast("Choisissez une date", "error"); return; }
+    const tie = findTieAnywhere(tieSel.value);
+    const m = {
+      id: "m-" + Date.now(),
+      tieId: tie ? tie.id : null,
+      leg: tie ? (tie.isSingleMatch ? 1 : Number(legSel.value)) : null,
+      teamAId: tie ? tie.teamAId : (document.getElementById("cm-a").value || null),
+      teamBId: tie ? tie.teamBId : (document.getElementById("cm-b").value || null),
+      startsAt: new Date(date + "T" + time).toISOString(),
+      venue: document.getElementById("cm-venue").value.trim(),
+      status: "prevu",
+      notes: document.getElementById("cm-notes").value.trim(),
+    };
+    if (!tie && (!m.teamAId || !m.teamBId)) { toast("Choisissez les deux équipes", "error"); return; }
+    const ok = await run(db.insertMatch(m, state.competition), "Match non ajouté");
+    if (!ok) return;
+    cur().matches.push(m);
+    toast("Match ajouté au calendrier", "success");
+    renderCalendarAdminTab(main);
+  };
+
+  main.querySelectorAll(".cal-row").forEach(row => {
+    const m = cur().matches.find(x => x.id === row.dataset.id);
+    if (!m) return;
+    row.querySelector(".cal-status").onchange = async (e) => {
+      const ok = await run(db.updateMatch(m.id, { status: e.target.value }), "Statut non modifié");
+      if (ok) m.status = e.target.value;
+      renderCalendarAdminTab(main);
+    };
+    row.querySelector(".cal-del").onclick = async () => {
+      if (!confirm("Retirer ce match du calendrier ?")) return;
+      const ok = await run(db.deleteMatch(m.id), "Match non supprimé");
+      if (!ok) return;
+      cur().matches = cur().matches.filter(x => x.id !== m.id);
+      renderCalendarAdminTab(main);
+    };
+  });
+}
+
 /* ---------------- ESPACE CADRES : TABLEAU DE BORD ---------------- */
 const TAB_HELP = {
   "bracket":       "Saisir les scores et suivre le tableau final.",
   "manage-teams":  "Équipes, joueurs, buteurs et passeurs.",
   "sliders-admin": "Photos et messages du slider de l'accueil.",
   "settings":      "Logo, adresse, réseaux sociaux, noms d'édition.",
+  "calendar-admin":"Dates, heures et terrains des matchs.",
   "staff":         "Comptes des cadres et leurs postes.",
 };
 /* Outils prévus dans les prochaines étapes, par poste. */
 const COMING_SOON = {
   coordination:    ["Messages du formulaire de contact", "Annonces internes aux cadres"],
   drh:             ["Page publique « Notre équipe »"],
-  dir_logistique:  ["Calendrier des matchs (dates, heures, terrains)", "Suivi du matériel"],
+  dir_logistique:  ["Suivi du matériel"],
   dir_partenariat: ["Page Partenaires et suivi des contrats"],
   ambassadrice:    ["Actualités du site", "Réseaux sociaux"],
   comptable:       ["Recettes, dépenses, frais d'inscription, sponsors"],
@@ -1965,6 +2126,8 @@ function renderAll() {
 
   if (state.tab === "home") renderHome(content);
   else if (state.tab === "teams") renderTeamsTab(content);
+  else if (state.tab === "calendar") renderCalendarTab(content);
+  else if (state.tab === "calendar-admin" && canTab("calendar-admin")) renderCalendarAdminTab(content);
   else if (state.tab === "scorers") renderScorersTab(content);
   else if (state.tab === "assists") renderAssistsTab(content);
   else if (state.tab === "dashboard" && canTab("dashboard")) renderDashboardTab(content);
@@ -2001,6 +2164,7 @@ function subscribeRealtime() {
     .on("postgres_changes", { event: "*", schema: "public", table: "ties" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "sliders" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "settings" }, scheduleReload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "matches" }, scheduleReload)
     .subscribe();
 }
 
