@@ -53,7 +53,8 @@ function makePlayers(teamId, seed) {
 /* ---------------- ÉTAT LOCAL (miroir de la base) ---------------- */
 const state = {
   competition: "HIGH_SCHOOL",
-  isAdmin: false,
+  isAdmin: false,      /* vrai si le cadre connecté peut modifier le contenu sportif */
+  staff: null,         /* fiche du cadre connecté : { poste, fullName, email } */
   tab: "home",
   selectedTeamId: null,
   editingPlayerId: null,
@@ -112,6 +113,55 @@ function updateSaveState() {
   if (!el) return;
   el.textContent = state.saving ? "Enregistrement…" : "Enregistré";
   el.className = "save-state" + (state.saving ? " saving" : "");
+}
+
+/* ---------------- POSTES DES CADRES ----------------
+   Les règles de sécurité de la base (supabase/02_postes.sql) décident de ce
+   que chaque poste peut écrire. Ici on n'affiche que les onglets utiles. */
+const POSTES = {
+  president:       "Président",
+  informatique:    "Réseau informatique",
+  coordination:    "Coordination",
+  drh:             "DRH",
+  dir_sport:       "Directeur des opérations sportives",
+  chef_sport:      "Chef des opérations sportives",
+  dir_logistique:  "Directeur de la logistique",
+  dir_partenariat: "Directeur de partenariat",
+  ambassadrice:    "Ambassadrice",
+  comptable:       "Comptable",
+};
+/* Postes qui ont accès à tout. */
+const POSTES_TOTAL = ["president", "informatique"];
+/* Postes que la DRH ne peut pas attribuer. */
+const POSTES_RESERVES = ["president", "informatique"];
+
+function posteLabel(code) { return POSTES[code] || code || ""; }
+function isStaff() { return !!(state.staff && state.staff.poste); }
+/* Vrai si le cadre connecté a l'un des postes donnés (le Président et le
+   Réseau informatique ont toujours accès). */
+function can() {
+  if (!isStaff()) return false;
+  const p = state.staff.poste;
+  return POSTES_TOTAL.includes(p) || Array.prototype.slice.call(arguments).includes(p);
+}
+/* Onglets de l'espace cadres et postes qui les voient. */
+const STAFF_TABS = [
+  ["dashboard",     "Tableau de bord", () => isStaff()],
+  ["bracket",       "Match & Bracket", () => can("dir_sport", "chef_sport")],
+  ["manage-teams",  "Manage Teams",    () => can("dir_sport", "chef_sport")],
+  ["sliders-admin", "Sliders",         () => can("ambassadrice", "coordination")],
+  ["settings",      "Settings",        () => can("coordination")],
+  ["staff",         "Cadres",          () => can("drh", "coordination")],
+];
+function canTab(key) {
+  const t = STAFF_TABS.find(x => x[0] === key);
+  return t ? t[2]() : true;
+}
+/* Met à jour les droits après connexion / déconnexion. */
+function applyStaff(profile) {
+  state.staff = profile;
+  state.isAdmin = can("dir_sport", "chef_sport");
+  if (!canTab(state.tab)) state.tab = isStaff() ? "dashboard" : "home";
 }
 
 /* ---------------- COUCHE BASE DE DONNÉES ---------------- */
@@ -235,6 +285,32 @@ const db = {
   /* --- réglages --- */
   setSetting(key, value) {
     return sb.from("settings").upsert({ key, value: value == null ? "" : String(value), updated_at: new Date().toISOString() });
+  },
+
+  /* --- cadres --- */
+  async loadMyProfile(userId, email) {
+    const { data, error } = await sb.from("staff")
+      .select("poste, full_name, active").eq("user_id", userId).maybeSingle();
+    if (error) throw error;
+    if (!data || !data.active) return null;
+    return { poste: data.poste, fullName: data.full_name || "", email: email || "" };
+  },
+  listStaff() {
+    return sb.from("staff").select("user_id, email, full_name, poste, active, created_at")
+      .order("created_at", { ascending: true });
+  },
+  updateStaff(userId, patch) { return sb.from("staff").update(patch).eq("user_id", userId); },
+  /* La création d'un compte passe par la fonction serveur create-staff
+     (supabase/functions/create-staff), seule à pouvoir créer un utilisateur. */
+  async createStaff(payload) {
+    const { data, error } = await sb.functions.invoke("create-staff", { body: payload });
+    if (error) {
+      let msg = error.message;
+      try { const body = await error.context.json(); if (body && body.error) msg = body.error; } catch (e) {}
+      return { error: { message: msg } };
+    }
+    if (data && data.error) return { error: { message: data.error } };
+    return { error: null };
   },
 
   /* --- images --- */
@@ -486,15 +562,15 @@ function renderHeader() {
     const b = document.createElement("button");
     b.textContent = label;
     b.className = state.competition === key ? "active" : "";
-    b.onclick = () => { state.competition = key; state.selectedTeamId = null; state.managePlayersTeamId = null; if ((state.tab==="bracket"||state.tab==="manage-teams"||state.tab==="sliders-admin") && !state.isAdmin) state.tab="home"; renderAll(); };
+    b.onclick = () => { state.competition = key; state.selectedTeamId = null; state.managePlayersTeamId = null; if (!canTab(state.tab)) state.tab = isStaff() ? "dashboard" : "home"; renderAll(); };
     switcherEl.appendChild(b);
   });
 
   const tabsEl = document.getElementById("tabs");
   tabsEl.innerHTML = "";
   const pub = [["home","Home"],["teams","Teams"],["scorers","Top Scorers"],["assists","Top Assists"]];
-  const adm = [["bracket","Match & Bracket"],["manage-teams","Manage Teams"],["sliders-admin","Sliders"],["settings","Settings"]];
-  const list = state.isAdmin ? pub.concat(adm) : pub;
+  const adm = STAFF_TABS.filter(t => t[2]()).map(t => [t[0], t[1]]);
+  const list = isStaff() ? adm.concat(pub) : pub;
   list.forEach(([key,label]) => {
     const b = document.createElement("button");
     b.textContent = label;
@@ -505,13 +581,13 @@ function renderHeader() {
 
   const actionEl = document.getElementById("header-action");
   actionEl.innerHTML = "";
-  if (state.isAdmin) {
+  if (isStaff()) {
     const b = document.createElement("button");
     b.className = "btn btn-ghost";
-    b.innerHTML = icon("logout",14) + " Exit control panel";
+    b.innerHTML = icon("logout",14) + " Déconnexion";
     b.onclick = async () => {
       await sb.auth.signOut();
-      state.isAdmin = false; state.tab = "home"; renderAll();
+      applyStaff(null); state.tab = "home"; renderAll();
     };
     actionEl.appendChild(b);
   }
@@ -526,12 +602,12 @@ function renderBrandHeader() {
     ? '<img src="'+state.orgLogo+'"/>'
     : icon("shield", 30, "var(--textDim)");
   el.innerHTML =
-    '<div class="brand-logo-upload'+(state.isAdmin?" editable":"")+'" id="org-logo-upload" title="'+(state.isAdmin?"Upload organization logo":"")+'">'+logoInner+
-    (state.isAdmin ? '<input type="file" id="org-logo-input" accept="image/*" style="display:none"/>' : '') +
+    '<div class="brand-logo-upload'+(can("coordination")?" editable":"")+'" id="org-logo-upload" title="'+(can("coordination")?"Upload organization logo":"")+'">'+logoInner+
+    (can("coordination") ? '<input type="file" id="org-logo-input" accept="image/*" style="display:none"/>' : '') +
     '</div>' +
     '<h1 class="brand-title">National Sports Association</h1>' +
     '<div class="brand-edition">'+esc(state.editions[state.competition])+'</div>';
-  if (state.isAdmin) {
+  if (can("coordination")) {
     const upload = document.getElementById("org-logo-upload");
     const input = document.getElementById("org-logo-input");
     upload.onclick = () => input.click();
@@ -549,7 +625,7 @@ function renderBrandHeader() {
 
 function renderSiteFooter() {
   const el = document.getElementById("site-footer");
-  if (state.isAdmin) { el.style.display = "none"; return; }
+  if (isStaff()) { el.style.display = "none"; return; }
   el.style.display = "block";
   const socials = state.footer.social;
   const socialIcons = [
@@ -562,7 +638,7 @@ function renderSiteFooter() {
     (socialIcons.length ? '<div class="social-row">'+socialIcons.map(([name,url]) =>
       '<a class="social-circle" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+icon(name,17)+'</a>'
     ).join("")+'</div>' : '') +
-    '<div class="copyright">© '+new Date().getFullYear()+' National Sports Association</div>';
+    '<div class="copyright">© '+new Date().getFullYear()+' National Sports Association · <a href="#admin" class="staff-link">Espace cadres</a></div>';
 }
 
 /* ---------------- RENDU : ACCUEIL ---------------- */
@@ -1623,8 +1699,145 @@ function renderSettingsTab(main) {
   });
   document.getElementById("settings-signout").onclick = async () => {
     await sb.auth.signOut();
-    state.isAdmin = false; state.tab = "home"; renderAll();
+    applyStaff(null); state.tab = "home"; renderAll();
   };
+}
+
+/* ---------------- ESPACE CADRES : TABLEAU DE BORD ---------------- */
+const TAB_HELP = {
+  "bracket":       "Saisir les scores et suivre le tableau final.",
+  "manage-teams":  "Équipes, joueurs, buteurs et passeurs.",
+  "sliders-admin": "Photos et messages du slider de l'accueil.",
+  "settings":      "Logo, adresse, réseaux sociaux, noms d'édition.",
+  "staff":         "Comptes des cadres et leurs postes.",
+};
+/* Outils prévus dans les prochaines étapes, par poste. */
+const COMING_SOON = {
+  coordination:    ["Messages du formulaire de contact", "Annonces internes aux cadres"],
+  drh:             ["Page publique « Notre équipe »"],
+  dir_sport:       ["Validation des scores saisis par le Chef"],
+  chef_sport:      ["Scores envoyés au Directeur pour validation"],
+  dir_logistique:  ["Calendrier des matchs (dates, heures, terrains)", "Suivi du matériel"],
+  dir_partenariat: ["Page Partenaires et suivi des contrats"],
+  ambassadrice:    ["Actualités du site", "Réseaux sociaux"],
+  comptable:       ["Recettes, dépenses, frais d'inscription, sponsors"],
+};
+function renderDashboardTab(main) {
+  const st = state.staff;
+  const tabs = STAFF_TABS.filter(t => t[0] !== "dashboard" && t[2]());
+  const teams = COMPS.reduce((n, c) => n + state.data[c].teams.length, 0);
+  const players = COMPS.reduce((n, c) => n + state.data[c].teams.reduce((m, t) => m + t.players.length, 0), 0);
+  let played = 0, total = 0;
+  COMPS.forEach(c => ["round16","qf","sf","final"].forEach(r => state.data[c].bracket[r].forEach(tie => {
+    total++; if (tieWinnerId(tie)) played++;
+  })));
+  const coming = POSTES_TOTAL.includes(st.poste)
+    ? Object.values(COMING_SOON).reduce((a, b) => a.concat(b), [])
+    : (COMING_SOON[st.poste] || []);
+
+  main.innerHTML =
+    '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Tableau de bord</div>' +
+    '<div class="panel dash-hello"><h3>Bonjour'+(st.fullName ? ' '+esc(st.fullName) : '')+'</h3>' +
+      '<p class="desc">Poste : <b>'+esc(posteLabel(st.poste))+'</b>'+(adminEmail ? ' · '+esc(adminEmail) : '')+'</p></div>' +
+    '<div class="dash-stats">' +
+      '<div class="dash-stat"><b>'+teams+'</b><span>équipes</span></div>' +
+      '<div class="dash-stat"><b>'+players+'</b><span>joueurs</span></div>' +
+      '<div class="dash-stat"><b>'+played+' / '+total+'</b><span>confrontations terminées</span></div>' +
+    '</div>' +
+    (tabs.length ? '<h3 class="dash-sub">Vos espaces</h3><div class="dash-grid">' + tabs.map(t =>
+      '<button class="dash-card" data-tab="'+t[0]+'"><b>'+esc(t[1])+'</b><span>'+esc(TAB_HELP[t[0]] || "")+'</span></button>'
+    ).join("") + '</div>' : '') +
+    (coming.length ? '<h3 class="dash-sub">Bientôt dans votre espace</h3><div class="panel"><ul class="dash-soon">' +
+      coming.map(x => '<li>'+esc(x)+'</li>').join("") + '</ul></div>' : '');
+
+  main.querySelectorAll(".dash-card").forEach(b => {
+    b.onclick = () => { state.tab = b.dataset.tab; renderAll(); };
+  });
+}
+
+/* ---------------- ESPACE CADRES : GESTION DES CADRES ---------------- */
+function canManageStaff() { return can("drh"); }
+/* Postes que le cadre connecté a le droit d'attribuer. */
+function assignablePostes() {
+  return Object.keys(POSTES).filter(code => POSTES_TOTAL.includes(state.staff.poste) || !POSTES_RESERVES.includes(code));
+}
+function posteOptionsHtml(selected) {
+  return assignablePostes().map(code =>
+    '<option value="'+code+'"'+(code === selected ? ' selected' : '')+'>'+esc(posteLabel(code))+'</option>'
+  ).join("");
+}
+async function renderStaffTab(main) {
+  const manage = canManageStaff();
+  main.innerHTML =
+    '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Cadres</div>' +
+    (manage ?
+      '<div class="panel"><h3>Ajouter un cadre</h3>' +
+      '<p class="desc">Le compte est créé tout de suite. Donnez au cadre son e-mail et ce mot de passe provisoire.</p>' +
+      '<form id="staff-form">' +
+        '<div class="field-row"><input type="text" id="sf-name" placeholder="Nom complet" required/>' +
+        '<input type="email" id="sf-email" placeholder="E-mail" required/></div>' +
+        '<div class="field-row"><select id="sf-poste">'+posteOptionsHtml("chef_sport")+'</select>' +
+        '<input type="text" id="sf-password" placeholder="Mot de passe provisoire (8 caractères minimum)" minlength="8" required/></div>' +
+        '<button type="submit" class="btn btn-primary btn-sm" id="sf-submit">'+icon("plus",14)+' Créer le compte</button>' +
+      '</form></div>'
+    : '<div class="panel"><p class="desc" style="margin:0">Consultation seulement : seuls la DRH, le Président et le Réseau informatique gèrent les comptes.</p></div>') +
+    '<div class="panel"><h3>Liste des cadres</h3><div id="staff-list"><p class="empty-note">Chargement…</p></div></div>';
+
+  if (manage) {
+    document.getElementById("staff-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("sf-submit");
+      const payload = {
+        full_name: document.getElementById("sf-name").value.trim(),
+        email: document.getElementById("sf-email").value.trim().toLowerCase(),
+        poste: document.getElementById("sf-poste").value,
+        password: document.getElementById("sf-password").value,
+      };
+      if (payload.password.length < 8) { toast("Mot de passe trop court (8 caractères minimum)", "error"); return; }
+      btn.disabled = true;
+      const ok = await run(db.createStaff(payload), "Compte non créé");
+      btn.disabled = false;
+      if (!ok) return;
+      toast("Compte créé pour " + payload.full_name, "success");
+      renderStaffTab(main);
+    };
+  }
+
+  const { data, error } = await db.listStaff();
+  const listEl = document.getElementById("staff-list");
+  if (!listEl) return;
+  if (error) { listEl.innerHTML = '<p class="empty-note">Liste indisponible : '+esc(error.message)+'</p>'; return; }
+  const myId = (await sb.auth.getUser()).data.user.id;
+  listEl.innerHTML =
+    '<table class="staff-table"><thead><tr><th>Nom</th><th>E-mail</th><th>Poste</th><th>Statut</th>'+(manage ? '<th></th>' : '')+'</tr></thead><tbody>' +
+    data.map(r => {
+      const editable = manage && r.user_id !== myId && assignablePostes().includes(r.poste);
+      return '<tr data-id="'+r.user_id+'">' +
+        '<td>'+esc(r.full_name || "—")+'</td>' +
+        '<td>'+esc(r.email || "—")+'</td>' +
+        '<td>'+(editable ? '<select class="st-poste">'+posteOptionsHtml(r.poste)+'</select>' : esc(posteLabel(r.poste)))+'</td>' +
+        '<td><span class="st-badge'+(r.active ? ' on' : '')+'">'+(r.active ? 'Actif' : 'Désactivé')+'</span></td>' +
+        (manage ? '<td>'+(editable ? '<button class="btn btn-subtle btn-sm st-toggle">'+(r.active ? 'Désactiver' : 'Réactiver')+'</button>' : (r.user_id === myId ? '<span class="empty-note">vous</span>' : ''))+'</td>' : '') +
+        '</tr>';
+    }).join("") +
+    '</tbody></table>';
+
+  listEl.querySelectorAll("tr[data-id]").forEach(tr => {
+    const id = tr.dataset.id;
+    const row = data.find(r => r.user_id === id);
+    const sel = tr.querySelector(".st-poste");
+    if (sel) sel.onchange = async () => {
+      const ok = await run(db.updateStaff(id, { poste: sel.value }), "Poste non modifié");
+      if (ok) toast("Poste modifié", "success");
+      renderStaffTab(main);
+    };
+    const tog = tr.querySelector(".st-toggle");
+    if (tog) tog.onclick = async () => {
+      const ok = await run(db.updateStaff(id, { active: !row.active }), "Statut non modifié");
+      if (ok) toast(row.active ? "Compte désactivé" : "Compte réactivé", "success");
+      renderStaffTab(main);
+    };
+  });
 }
 
 /* ---------------- CONNEXION ADMINISTRATEUR (Supabase Auth) ---------------- */
@@ -1635,15 +1848,15 @@ function openAdminGate() {
   if (root.innerHTML) return;
   root.innerHTML =
     '<div class="admin-gate"><div class="admin-gate-glow"></div><div class="admin-gate-box">' +
-    '<div class="admin-gate-head"><div class="admin-gate-icon">'+icon("shield",24)+'</div><div class="admin-gate-eyebrow">NSA CONTROL PANEL</div><div class="admin-gate-title">Administrator sign-in</div></div>' +
+    '<div class="admin-gate-head"><div class="admin-gate-icon">'+icon("shield",24)+'</div><div class="admin-gate-eyebrow">NSA · ESPACE CADRES</div><div class="admin-gate-title">Connexion des cadres</div></div>' +
     '<form class="admin-gate-form" id="admin-form">' +
     '<div><label>Email</label><input type="email" id="admin-email" placeholder="you@nsa.org" required autofocus/></div>' +
-    '<div><label>Password</label><input type="password" id="admin-password" placeholder="\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" required/></div>' +
+    '<div><label>Mot de passe</label><input type="password" id="admin-password" placeholder="\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" required/></div>' +
     '<p class="admin-gate-error" id="admin-error" style="display:none"></p>' +
-    '<button type="submit" id="admin-submit">Enter control panel</button>' +
+    '<button type="submit" id="admin-submit">Se connecter</button>' +
     '</form>' +
-    '<button class="admin-gate-back" id="admin-back">\u2190 Back to public site</button>' +
-    '<p class="admin-gate-hint">Compte créé dans <b>Supabase &gt; Authentication &gt; Users</b>.<br/>Cet écran n\u2019est lié depuis aucune page publique.</p>' +
+    '<button class="admin-gate-back" id="admin-back">\u2190 Retour au site</button>' +
+    '<p class="admin-gate-hint">Votre compte est créé par la <b>DRH</b> ou le <b>Réseau informatique</b>.<br/>Mot de passe oublié : contactez-les.</p>' +
     '</div></div>';
   document.getElementById("admin-back").onclick = () => {
     root.innerHTML = "";
@@ -1657,14 +1870,25 @@ function openAdminGate() {
     const password = document.getElementById("admin-password").value;
     btn.disabled = true; btn.textContent = "Connexion…";
     const { data, error } = await sb.auth.signInWithPassword({ email, password });
-    btn.disabled = false; btn.textContent = "Enter control panel";
     if (error) {
+      btn.disabled = false; btn.textContent = "Se connecter";
       err.textContent = "Identifiants incorrects.";
       err.style.display = "block";
       return;
     }
+    let profile = null;
+    try { profile = await db.loadMyProfile(data.user.id, data.user.email); }
+    catch (e2) { console.error("profil", e2); }
+    btn.disabled = false; btn.textContent = "Se connecter";
+    if (!profile) {
+      await sb.auth.signOut();
+      err.textContent = "Ce compte n\u2019a pas de poste actif. Contactez la DRH.";
+      err.style.display = "block";
+      return;
+    }
     adminEmail = data.user.email;
-    state.isAdmin = true;
+    applyStaff(profile);
+    state.tab = "dashboard";
     root.innerHTML = "";
     if (location.hash === "#admin") history.replaceState(null, "", location.pathname);
     await reloadFromDb();
@@ -1692,7 +1916,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 /* Entrée directe : /#admin */
-function checkAdminHash() { if (location.hash === "#admin" && !state.isAdmin) openAdminGate(); }
+function checkAdminHash() { if (location.hash === "#admin" && !isStaff()) openAdminGate(); }
 window.addEventListener("hashchange", checkAdminHash);
 
 /* ---------------- RENDU PRINCIPAL ---------------- */
@@ -1700,8 +1924,8 @@ function renderAll() {
   renderHeader();
   const main = document.getElementById("main");
 
-  const bannerHtml = state.isAdmin
-    ? '<div class="admin-banner">'+icon("settings",15)+' Administrator mode \u2014 editing <b>'+esc(compLabel())+'</b> competition. Visitors never see these controls.<span class="save-state" id="save-state">Enregistré</span></div>'
+  const bannerHtml = isStaff()
+    ? '<div class="admin-banner">'+icon("settings",15)+' Espace cadres \u2014 <b>'+esc(posteLabel(state.staff.poste))+'</b>'+(state.staff.fullName ? ' \u00b7 '+esc(state.staff.fullName) : '')+' \u2014 compétition <b>'+esc(compLabel())+'</b>. Les visiteurs ne voient pas ces outils.<span class="save-state" id="save-state">Enregistré</span></div>'
     : "";
 
   main.innerHTML = bannerHtml + '<div id="tab-content"></div>';
@@ -1712,10 +1936,12 @@ function renderAll() {
   else if (state.tab === "teams") renderTeamsTab(content);
   else if (state.tab === "scorers") renderScorersTab(content);
   else if (state.tab === "assists") renderAssistsTab(content);
-  else if (state.tab === "bracket" && state.isAdmin) renderBracketTab(content);
-  else if (state.tab === "manage-teams" && state.isAdmin) renderManageTeamsTab(content);
-  else if (state.tab === "sliders-admin" && state.isAdmin) renderSlidersTab(content);
-  else if (state.tab === "settings" && state.isAdmin) renderSettingsTab(content);
+  else if (state.tab === "dashboard" && canTab("dashboard")) renderDashboardTab(content);
+  else if (state.tab === "bracket" && canTab("bracket")) renderBracketTab(content);
+  else if (state.tab === "manage-teams" && canTab("manage-teams")) renderManageTeamsTab(content);
+  else if (state.tab === "sliders-admin" && canTab("sliders-admin")) renderSlidersTab(content);
+  else if (state.tab === "settings" && canTab("settings")) renderSettingsTab(content);
+  else if (state.tab === "staff" && canTab("staff")) renderStaffTab(content);
   else renderHome(content);
 }
 
@@ -1764,8 +1990,11 @@ async function boot() {
   }
   const { data: sessionData } = await sb.auth.getSession();
   if (sessionData && sessionData.session) {
-    state.isAdmin = true;
-    adminEmail = sessionData.session.user.email;
+    const u = sessionData.session.user;
+    let profile = null;
+    try { profile = await db.loadMyProfile(u.id, u.email); } catch (e) { console.error("profil", e); }
+    if (profile) { adminEmail = u.email; applyStaff(profile); state.tab = "dashboard"; }
+    else { await sb.auth.signOut(); }
   }
   await reloadFromDb();
   renderAll();
@@ -1773,12 +2002,12 @@ async function boot() {
   checkAdminHash();
   subscribeRealtime();
 
+  /* Déconnexion venue d'ailleurs (autre onglet, session expirée). La connexion,
+     elle, est gérée par le formulaire, qui vérifie d'abord le poste. */
   sb.auth.onAuthStateChange((event, session) => {
-    const wasAdmin = state.isAdmin;
-    state.isAdmin = !!session;
-    adminEmail = session ? session.user.email : null;
-    if (wasAdmin !== state.isAdmin) {
-      if (!state.isAdmin) state.tab = "home";
+    if (!session && isStaff()) {
+      adminEmail = null;
+      applyStaff(null); state.tab = "home";
       renderAll();
     }
   });

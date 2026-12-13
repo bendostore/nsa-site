@@ -1,0 +1,86 @@
+// ============================================================================
+// NSA — fonction serveur « create-staff »
+// Crée le compte d'un nouveau cadre (Authentication) et sa fiche dans `staff`.
+// Seuls le Président, le Réseau informatique et la DRH peuvent l'appeler ;
+// la DRH ne peut pas créer de Président ni de Réseau informatique.
+// La clé service_role reste côté serveur : elle n'est jamais dans le site.
+// ============================================================================
+import { createClient } from "jsr:@supabase/supabase-js@2";
+
+const POSTES = [
+  "president", "informatique", "coordination", "drh",
+  "dir_sport", "chef_sport", "dir_logistique", "dir_partenariat",
+  "ambassadrice", "comptable",
+];
+const RESERVES = ["president", "informatique"];
+const GESTIONNAIRES = ["president", "informatique", "drh"];
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return json({ error: "Méthode non autorisée" }, 405);
+
+  try {
+    const admin = createClient(
+      Deno.env.get("SUPABASE_URL")!,
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+      { auth: { persistSession: false } },
+    );
+
+    // 1. Qui appelle ?
+    const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+    const { data: who, error: whoErr } = await admin.auth.getUser(token);
+    if (whoErr || !who?.user) return json({ error: "Vous n'êtes pas connecté." }, 401);
+
+    const { data: me } = await admin.from("staff")
+      .select("poste, active").eq("user_id", who.user.id).maybeSingle();
+    if (!me || !me.active || !GESTIONNAIRES.includes(me.poste)) {
+      return json({ error: "Seuls la DRH, le Président et le Réseau informatique créent des comptes." }, 403);
+    }
+
+    // 2. Ce qui est demandé
+    const body = await req.json().catch(() => ({}));
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    const full_name = String(body.full_name || "").trim();
+    const poste = String(body.poste || "");
+
+    if (!email || !email.includes("@")) return json({ error: "E-mail invalide." }, 400);
+    if (password.length < 8) return json({ error: "Mot de passe trop court (8 caractères minimum)." }, 400);
+    if (!full_name) return json({ error: "Le nom est obligatoire." }, 400);
+    if (!POSTES.includes(poste)) return json({ error: "Poste inconnu." }, 400);
+    if (me.poste === "drh" && RESERVES.includes(poste)) {
+      return json({ error: "La DRH ne peut pas attribuer ce poste." }, 403);
+    }
+
+    // 3. Création du compte, puis de la fiche
+    const { data: created, error: createErr } = await admin.auth.admin.createUser({
+      email, password, email_confirm: true, user_metadata: { full_name },
+    });
+    if (createErr || !created?.user) {
+      const msg = /already|registered|exists/i.test(createErr?.message || "")
+        ? "Un compte existe déjà avec cet e-mail."
+        : (createErr?.message || "Création impossible.");
+      return json({ error: msg }, 400);
+    }
+
+    const { error: staffErr } = await admin.from("staff").insert({
+      user_id: created.user.id, email, full_name, poste, active: true,
+    });
+    if (staffErr) {
+      await admin.auth.admin.deleteUser(created.user.id);
+      return json({ error: staffErr.message }, 400);
+    }
+
+    return json({ ok: true, user_id: created.user.id });
+  } catch (e) {
+    return json({ error: String((e as Error)?.message || e) }, 500);
+  }
+});
