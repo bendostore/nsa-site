@@ -153,7 +153,7 @@ const STAFF_TABS = [
   ["manage-teams",  "Manage Teams",    () => can("dir_sport", "chef_sport")],
   ["sliders-admin", "Sliders",         () => can("ambassadrice", "coordination")],
   ["calendar-admin","Calendrier",      () => can("dir_sport")],
-  ["equipment",     "Équipements",     () => can("dir_logistique")],
+  ["equipment",     "Équipements",     () => can("dir_logistique", "coordination")],
   ["settings",      "Settings",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
@@ -307,14 +307,16 @@ const db = {
 
   /* --- équipements (données internes, chargées à l'ouverture de l'onglet) --- */
   async loadEquipment() {
-    const [items, moves] = await Promise.all([
-      sb.from("equipment").select("*").order("category").order("name"),
+    const [cats, items, moves] = await Promise.all([
+      sb.from("equipment_categories").select("*").order("sort_order").order("name"),
+      sb.from("equipment").select("*").order("inventory_code").order("name"),
       sb.from("equipment_moves").select("*").order("moved_at", { ascending: false }),
     ]);
-    if (items.error) throw items.error;
-    if (moves.error) throw moves.error;
-    return { items: items.data, moves: moves.data };
+    for (const r of [cats, items, moves]) if (r.error) throw r.error;
+    return { categories: cats.data, items: items.data, moves: moves.data };
   },
+  insertCategory(row) { return sb.from("equipment_categories").insert(row); },
+  deleteCategory(id) { return sb.from("equipment_categories").delete().eq("id", id); },
   insertEquipment(row) { return sb.from("equipment").insert(row); },
   updateEquipment(id, patch) { return sb.from("equipment").update(patch).eq("id", id); },
   deleteEquipment(id) { return sb.from("equipment").delete().eq("id", id); },
@@ -1913,124 +1915,322 @@ function renderCalendarAdminTab(main) {
   });
 }
 
-/* ---------------- ÉQUIPEMENTS (Directeur de la logistique) ---------------- */
-const EQUIP_CATEGORIES = { ballons: "Ballons", tenues: "Maillots et tenues", chasubles: "Chasubles", terrain: "Buts, filets, plots", medical: "Matériel médical", sono: "Sono et affichage", autre: "Autre" };
+/* ---------------- ÉQUIPEMENTS (Directeur de la logistique) ----------------
+   Catégories gérées dans la base. Chaque catégorie se suit :
+   - « à l'unité » : un appareil = une fiche (marque, modèle, n° de série, code) ;
+   - « par quantité » : un total, des sorties et des retours. */
 const EQUIP_CONDITION = { bon: "Bon état", use: "Usé", hs: "Hors service" };
-function equipStock(item, moves) {
-  let out = 0;
-  moves.forEach(m => { if (m.equipment_id === item.id) out += m.kind === "sortie" ? m.quantity : -m.quantity; });
-  out = Math.max(0, out);
-  return { out, available: Math.max(0, item.quantity - out) };
+const EQUIP_TRACKING = { unite: "À l'unité (n° de série)", lot: "Par quantité" };
+let eqView = { cat: "", q: "", show: "all" };
+
+function slugify(str) {
+  return String(str || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || ("cat-" + Date.now());
 }
+function todayIso() { return new Date().toISOString().slice(0, 10); }
+function fmtShortDate(d) { return d ? new Date(d + (d.length === 10 ? "T12:00:00" : "")).toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric" }) : ""; }
+/* État d'un équipement à partir de ses mouvements. */
+function equipStock(item, moves) {
+  let out = 0, lastOut = null;
+  moves.filter(m => m.equipment_id === item.id).slice().reverse().forEach(m => {
+    out += m.kind === "sortie" ? m.quantity : -m.quantity;
+    if (out < 0) out = 0;
+    if (m.kind === "sortie") lastOut = m;
+  });
+  const available = Math.max(0, item.quantity - out);
+  const late = out > 0 && lastOut && lastOut.due_at && lastOut.due_at < todayIso();
+  return { out, available, holder: out > 0 && lastOut ? lastOut : null, late };
+}
+/* Prochain code d'inventaire libre pour un préfixe (CAM-001, CAM-002…). */
+function nextInventoryCode(prefix, items, offset) {
+  if (!prefix) return "";
+  let max = 0;
+  const re = new RegExp("^" + prefix.replace(/[^A-Za-z0-9]/g, "") + "-(\\d+)$", "i");
+  items.forEach(it => { const m = re.exec(it.inventory_code || ""); if (m) max = Math.max(max, Number(m[1])); });
+  return prefix.toUpperCase() + "-" + String(max + 1 + (offset || 0)).padStart(3, "0");
+}
+
 async function renderEquipmentTab(main) {
   main.innerHTML =
     '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Équipements</div>' +
-    '<div class="panel"><h3>Ajouter un équipement</h3>' +
-    '<p class="desc">Inventaire commun aux deux compétitions. Les visiteurs ne le voient pas.</p>' +
-    '<div class="field-row"><input type="text" id="eq-name" placeholder="Nom (ex. Ballons taille 5)" style="flex:2 1 240px"/>' +
-      '<select id="eq-cat">'+Object.keys(EQUIP_CATEGORIES).map(k => '<option value="'+k+'">'+EQUIP_CATEGORIES[k]+'</option>').join("")+'</select>' +
-      '<input type="number" id="eq-qty" min="0" placeholder="Quantité" style="flex:0 0 110px"/></div>' +
-    '<div class="field-row"><input type="text" id="eq-loc" placeholder="Lieu de stockage"/>' +
-      '<select id="eq-cond" style="flex:0 0 160px">'+Object.keys(EQUIP_CONDITION).map(k => '<option value="'+k+'">'+EQUIP_CONDITION[k]+'</option>').join("")+'</select>' +
-      '<button class="btn btn-primary" id="eq-add">'+icon("plus",15)+' Ajouter</button></div>' +
-    '</div>' +
-    '<div class="panel"><h3>Inventaire</h3><div id="eq-list"><p class="empty-note">Chargement…</p></div></div>' +
-    '<div class="panel"><h3>Derniers mouvements</h3><div id="eq-moves"><p class="empty-note">Chargement…</p></div></div>';
-
-  document.getElementById("eq-add").onclick = async () => {
-    const name = document.getElementById("eq-name").value.trim();
-    if (!name) { toast("Indiquez le nom de l'équipement", "error"); return; }
-    const row = {
-      id: "eq-" + Date.now(), name,
-      category: document.getElementById("eq-cat").value,
-      quantity: Math.max(0, Number(document.getElementById("eq-qty").value) || 0),
-      condition: document.getElementById("eq-cond").value,
-      location: document.getElementById("eq-loc").value.trim(),
-    };
-    const ok = await run(db.insertEquipment(row), "Équipement non ajouté");
-    if (!ok) return;
-    toast("Équipement ajouté", "success");
-    renderEquipmentTab(main);
-  };
-
+    '<p class="desc" style="color:var(--textDim);font-size:13.5px;margin:-8px 0 18px">Inventaire commun aux deux compétitions. Seuls les cadres le voient.</p>' +
+    '<div id="eq-root"><p class="empty-note">Chargement…</p></div>';
   let data;
   try { data = await db.loadEquipment(); }
   catch (e) {
-    const msg = /does not exist|relation|schema cache/i.test(e.message || "") ? "Lancez d’abord le script supabase/06_equipements.sql dans Supabase." : e.message;
-    document.getElementById("eq-list").innerHTML = '<p class="empty-note">Inventaire indisponible : '+esc(msg)+'</p>';
-    document.getElementById("eq-moves").innerHTML = "";
+    const msg = /does not exist|relation|schema cache|column/i.test(e.message || "")
+      ? "Lancez d’abord les scripts supabase/06_equipements.sql puis supabase/07_equipements_v2.sql dans Supabase."
+      : e.message;
+    document.getElementById("eq-root").innerHTML = '<div class="panel"><p class="empty-note" style="margin:0">Inventaire indisponible : '+esc(msg)+'</p></div>';
     return;
   }
-  const listEl = document.getElementById("eq-list"), movesEl = document.getElementById("eq-moves");
-  if (!listEl) return;
-  const { items, moves } = data;
+  const root = document.getElementById("eq-root");
+  if (!root) return;
+  const { categories, items, moves } = data;
+  const catOf = id => categories.find(c => c.id === id) || { id, name: id, tracking: "lot", code_prefix: "" };
+  const editable = can("dir_logistique");
 
+  /* ----- résumé ----- */
+  let unitsOut = 0, late = 0;
+  items.forEach(it => { const st = equipStock(it, moves); if (st.out) unitsOut++; if (st.late) late++; });
+
+  /* ----- filtres et recherche ----- */
+  const q = eqView.q.trim().toLowerCase();
+  const visible = items.filter(it => {
+    if (eqView.cat && it.category !== eqView.cat) return false;
+    const st = equipStock(it, moves);
+    if (eqView.show === "available" && st.available === 0) return false;
+    if (eqView.show === "out" && st.out === 0) return false;
+    if (eqView.show === "late" && !st.late) return false;
+    if (q) {
+      const hay = [it.name, it.brand, it.model, it.serial_number, it.inventory_code, it.location, st.holder ? st.holder.who : ""].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const catOptions = (sel, withAll) => (withAll ? '<option value="">Toutes les catégories</option>' : '') +
+    categories.map(c => '<option value="'+c.id+'"'+(c.id === sel ? ' selected' : '')+'>'+esc(c.name)+'</option>').join("");
+
+  root.innerHTML =
+    '<div class="dash-stats">' +
+      '<div class="dash-stat"><b>'+items.length+'</b><span>fiches d’équipement</span></div>' +
+      '<div class="dash-stat"><b>'+categories.length+'</b><span>catégories</span></div>' +
+      '<div class="dash-stat"><b>'+unitsOut+'</b><span>équipements sortis</span></div>' +
+      '<div class="dash-stat'+(late ? ' alert' : '')+'"><b>'+late+'</b><span>retours en retard</span></div>' +
+    '</div>' +
+
+    (editable ?
+    '<div class="panel"><h3>Ajouter un équipement</h3>' +
+      '<div class="field-row"><select id="eq-cat" style="flex:1 1 260px">'+catOptions(eqView.cat || (categories[0] && categories[0].id), false)+'</select>' +
+        '<input type="text" id="eq-name" placeholder="Désignation (ex. Caméra, Ballon taille 5)" style="flex:2 1 260px"/></div>' +
+      '<div class="field-row eq-unit-only"><input type="text" id="eq-brand" placeholder="Marque (ex. Sony)"/><input type="text" id="eq-model" placeholder="Modèle (ex. A7 III)"/>' +
+        '<input type="text" id="eq-serial" placeholder="N° de série"/><input type="text" id="eq-code" placeholder="Code inventaire (auto si vide)"/></div>' +
+      '<div class="field-row"><input type="number" id="eq-qty" min="1" value="1" style="flex:0 0 150px" title="Quantité"/>' +
+        '<input type="text" id="eq-loc" placeholder="Lieu de stockage"/>' +
+        '<input type="date" id="eq-date" title="Date d’achat" style="flex:0 0 170px"/>' +
+        '<select id="eq-cond" style="flex:0 0 150px">'+Object.keys(EQUIP_CONDITION).map(k => '<option value="'+k+'">'+EQUIP_CONDITION[k]+'</option>').join("")+'</select>' +
+        '<button class="btn btn-primary" id="eq-add">'+icon("plus",15)+' Ajouter</button></div>' +
+      '<p class="desc" id="eq-help" style="margin:0"></p>' +
+    '</div>' : '') +
+
+    '<div class="panel"><h3>Inventaire</h3>' +
+      '<div class="field-row"><input type="text" id="eq-search" placeholder="Rechercher : nom, marque, n° de série, code, personne…" value="'+esc(eqView.q)+'" style="flex:2 1 300px"/>' +
+        '<select id="eq-filter-cat">'+catOptions(eqView.cat, true)+'</select>' +
+        '<select id="eq-filter-show" style="flex:0 0 190px">' +
+          [["all","Tout"],["available","Disponibles"],["out","Sortis"],["late","Retours en retard"]].map(o => '<option value="'+o[0]+'"'+(o[0] === eqView.show ? ' selected' : '')+'>'+o[1]+'</option>').join("") +
+        '</select></div>' +
+      '<div id="eq-list"></div>' +
+    '</div>' +
+
+    '<div class="panel"><h3>Derniers mouvements</h3><div id="eq-moves"></div></div>' +
+
+    (editable ?
+    '<details class="panel eq-cats"><summary><h3 style="display:inline">Catégories ('+categories.length+')</h3></summary>' +
+      '<p class="desc" style="margin-top:12px">« À l’unité » : chaque appareil a sa fiche (caméras, ordinateurs…). « Par quantité » : un stock global (ballons, chasubles…).</p>' +
+      '<div class="eq-cat-list">' + categories.map(c => {
+        const n = items.filter(it => it.category === c.id).length;
+        return '<div class="manage-row" data-cat="'+c.id+'"><div class="left"><b>'+esc(c.name)+'</b><span class="eq-sub">'+esc(EQUIP_TRACKING[c.tracking])+(c.code_prefix ? ' · codes '+esc(c.code_prefix)+'-001' : '')+' · '+n+' fiche(s)</span></div>' +
+          (n === 0 ? '<button class="icon-btn danger eq-cat-del" title="Supprimer">'+icon("trash",15)+'</button>' : '') + '</div>';
+      }).join("") + '</div>' +
+      '<div class="field-row" style="margin-top:12px;margin-bottom:0"><input type="text" id="cat-name" placeholder="Nouvelle catégorie (ex. Drones)" style="flex:2 1 220px"/>' +
+        '<select id="cat-tracking" style="flex:1 1 200px">'+Object.keys(EQUIP_TRACKING).map(k => '<option value="'+k+'">'+EQUIP_TRACKING[k]+'</option>').join("")+'</select>' +
+        '<input type="text" id="cat-prefix" placeholder="Préfixe (ex. DRO)" maxlength="5" style="flex:0 0 140px"/>' +
+        '<button class="btn btn-primary" id="cat-add">'+icon("plus",15)+' Créer</button></div>' +
+    '</details>' : '');
+
+  /* ----- formulaire d'ajout : s'adapte au type de catégorie ----- */
+  if (editable) {
+    const catSel = document.getElementById("eq-cat");
+    const syncAdd = () => {
+      const c = catOf(catSel.value);
+      const unit = c.tracking === "unite";
+      root.querySelectorAll(".eq-unit-only").forEach(el => el.style.display = unit ? "flex" : "none");
+      const qty = document.getElementById("eq-qty");
+      qty.placeholder = unit ? "Nombre d’appareils" : "Quantité";
+      qty.title = qty.placeholder;
+      document.getElementById("eq-code").placeholder = "Code (auto : " + (nextInventoryCode(c.code_prefix, items) || "aucun") + ")";
+      document.getElementById("eq-help").textContent = unit
+        ? "Une fiche par appareil. Avec un n° de série, mettez 1. Sans n° de série, vous pouvez créer plusieurs appareils identiques d’un coup : chacun reçoit son code."
+        : "Indiquez la quantité totale possédée. Les sorties et retours mettront à jour le disponible.";
+    };
+    catSel.onchange = syncAdd; syncAdd();
+
+    document.getElementById("eq-add").onclick = async () => {
+      const c = catOf(catSel.value);
+      const unit = c.tracking === "unite";
+      const name = document.getElementById("eq-name").value.trim();
+      if (!name) { toast("Indiquez la désignation", "error"); return; }
+      const qty = Math.max(1, Number(document.getElementById("eq-qty").value) || 1);
+      const serial = unit ? document.getElementById("eq-serial").value.trim() : "";
+      const code = unit ? document.getElementById("eq-code").value.trim().toUpperCase() : "";
+      if (unit && (serial || code) && qty > 1) { toast("Avec un n° de série ou un code, créez les appareils un par un", "error"); return; }
+      if (unit && qty > 50) { toast("50 appareils au maximum à la fois", "error"); return; }
+      const base = {
+        name, category: c.id,
+        brand: document.getElementById("eq-brand").value.trim(),
+        model: unit ? document.getElementById("eq-model").value.trim() : "",
+        condition: document.getElementById("eq-cond").value,
+        location: document.getElementById("eq-loc").value.trim(),
+        purchase_date: document.getElementById("eq-date").value || null,
+      };
+      const rows = unit
+        ? Array.from({ length: qty }, (_, i) => Object.assign({}, base, {
+            id: "eq-" + Date.now() + "-" + i, quantity: 1, serial_number: serial,
+            inventory_code: code || nextInventoryCode(c.code_prefix, items, i),
+          }))
+        : [Object.assign({}, base, { id: "eq-" + Date.now(), quantity: qty, serial_number: "", inventory_code: "" })];
+      const ok = await run(db.insertEquipment(rows), "Équipement non ajouté");
+      if (!ok) return;
+      toast(rows.length > 1 ? rows.length + " appareils ajoutés" : "Équipement ajouté", "success");
+      eqView.cat = c.id;
+      renderEquipmentTab(main);
+    };
+
+    document.getElementById("cat-add").onclick = async () => {
+      const name = document.getElementById("cat-name").value.trim();
+      if (!name) { toast("Indiquez le nom de la catégorie", "error"); return; }
+      const prefix = document.getElementById("cat-prefix").value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") ||
+        slugify(name).replace(/-/g, "").slice(0, 3).toUpperCase();
+      let id = slugify(name);
+      if (categories.some(c => c.id === id)) id += "-" + Date.now().toString(36);
+      const ok = await run(db.insertCategory({ id, name, tracking: document.getElementById("cat-tracking").value, code_prefix: prefix, sort_order: (categories.length + 1) * 10 }), "Catégorie non créée");
+      if (!ok) return;
+      toast("Catégorie créée", "success");
+      renderEquipmentTab(main);
+    };
+    root.querySelectorAll(".eq-cat-del").forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.closest("[data-cat]").dataset.cat;
+        if (!confirm("Supprimer la catégorie « " + catOf(id).name + " » ?")) return;
+        const ok = await run(db.deleteCategory(id), "Catégorie non supprimée");
+        if (ok) renderEquipmentTab(main);
+      };
+    });
+  }
+
+  /* ----- filtres ----- */
+  let searchTimer = null;
+  document.getElementById("eq-search").oninput = (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      eqView.q = e.target.value;
+      renderEquipmentTab(main).then(() => { const s = document.getElementById("eq-search"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } });
+    }, 350);
+  };
+  document.getElementById("eq-filter-cat").onchange = (e) => { eqView.cat = e.target.value; renderEquipmentTab(main); };
+  document.getElementById("eq-filter-show").onchange = (e) => { eqView.show = e.target.value; renderEquipmentTab(main); };
+
+  /* ----- inventaire groupé par catégorie ----- */
+  const listEl = document.getElementById("eq-list");
   if (!items.length) listEl.innerHTML = '<p class="empty-note">Aucun équipement enregistré.</p>';
-  else listEl.innerHTML =
-    '<table class="staff-table eq-table"><thead><tr><th>Équipement</th><th>Catégorie</th><th>Total</th><th>Sortis</th><th>Disponibles</th><th>État</th><th></th></tr></thead><tbody>' +
-    items.map(it => {
-      const st = equipStock(it, moves);
-      return '<tr data-id="'+it.id+'">' +
-        '<td><b>'+esc(it.name)+'</b>'+(it.location ? '<div class="eq-sub">'+esc(it.location)+'</div>' : '')+'</td>' +
-        '<td>'+esc(EQUIP_CATEGORIES[it.category] || it.category)+'</td>' +
-        '<td><input type="number" min="0" class="eq-total" value="'+it.quantity+'"/></td>' +
-        '<td>'+st.out+'</td>' +
-        '<td><span class="st-badge'+(st.available > 0 ? ' on' : '')+'">'+st.available+'</span></td>' +
-        '<td><select class="eq-cond">'+Object.keys(EQUIP_CONDITION).map(k => '<option value="'+k+'"'+(k === it.condition ? ' selected' : '')+'>'+EQUIP_CONDITION[k]+'</option>').join("")+'</select></td>' +
-        '<td class="eq-actions"><button class="btn btn-subtle btn-sm eq-out">Sortie</button><button class="btn btn-subtle btn-sm eq-in">Retour</button><button class="icon-btn danger eq-del" title="Supprimer">'+icon("trash",15)+'</button></td>' +
-        '</tr><tr class="eq-form-row" data-for="'+it.id+'" style="display:none"><td colspan="7"><div class="field-row" style="margin:0">' +
-          '<input type="number" min="1" class="eq-mq" placeholder="Quantité" style="flex:0 0 110px"/>' +
-          '<input type="text" class="eq-who" placeholder="À qui / pour quel match"/>' +
-          '<input type="text" class="eq-note" placeholder="Note (facultatif)"/>' +
-          '<button class="btn btn-primary btn-sm eq-save">Enregistrer</button></div></td></tr>';
-    }).join("") + '</tbody></table>';
+  else if (!visible.length) listEl.innerHTML = '<p class="empty-note">Aucun équipement ne correspond à la recherche.</p>';
+  else {
+    let html = "";
+    categories.forEach(c => {
+      const group = visible.filter(it => it.category === c.id);
+      if (!group.length) return;
+      const unit = c.tracking === "unite";
+      const outCount = group.filter(it => equipStock(it, moves).out > 0).length;
+      html += '<div class="eq-group"><div class="eq-group-head"><b>'+esc(c.name)+'</b><span>'+group.length+' fiche(s)'+(unit && outCount ? ' · '+outCount+' sortie(s)' : '')+'</span></div>' +
+        '<table class="staff-table eq-table"><thead><tr>' +
+        (unit ? '<th>Code</th><th>Appareil</th><th>N° de série</th><th>Statut</th>' : '<th>Équipement</th><th>Total</th><th>Sortis</th><th>Disponibles</th>') +
+        '<th>État</th>'+(editable ? '<th></th>' : '')+'</tr></thead><tbody>' +
+        group.map(it => {
+          const st = equipStock(it, moves);
+          const status = st.out > 0
+            ? '<span class="st-badge'+(st.late ? '' : ' warn')+'">'+(st.late ? 'En retard' : 'Sorti')+'</span><div class="eq-sub">'+esc(st.holder && st.holder.who ? st.holder.who : "")+(st.holder && st.holder.due_at ? ' · retour '+fmtShortDate(st.holder.due_at) : '')+'</div>'
+            : '<span class="st-badge on">Disponible</span>';
+          const cond = editable
+            ? '<select class="eq-cond">'+Object.keys(EQUIP_CONDITION).map(k => '<option value="'+k+'"'+(k === it.condition ? ' selected' : '')+'>'+EQUIP_CONDITION[k]+'</option>').join("")+'</select>'
+            : esc(EQUIP_CONDITION[it.condition] || it.condition);
+          const actions = editable
+            ? '<td class="eq-actions">' +
+                ((unit ? st.out === 0 : st.available > 0) ? '<button class="btn btn-subtle btn-sm eq-out">Sortie</button>' : '') +
+                (st.out > 0 ? '<button class="btn btn-subtle btn-sm eq-in">Retour</button>' : '') +
+                '<button class="icon-btn danger eq-del" title="Supprimer">'+icon("trash",15)+'</button></td>'
+            : '';
+          const desc = '<b>'+esc(it.name)+'</b>' + ((it.brand || it.model) ? '<div class="eq-sub">'+esc([it.brand, it.model].filter(Boolean).join(" "))+'</div>' : '') + (it.location ? '<div class="eq-sub">'+esc(it.location)+'</div>' : '');
+          return '<tr data-id="'+it.id+'">' +
+            (unit
+              ? '<td><code class="eq-code">'+esc(it.inventory_code || "—")+'</code></td><td>'+desc+'</td><td>'+esc(it.serial_number || "—")+'</td><td>'+status+'</td>'
+              : '<td>'+desc+'</td><td>'+(editable ? '<input type="number" min="0" class="eq-total" value="'+it.quantity+'"/>' : it.quantity)+'</td><td>'+st.out+(st.late ? ' <span class="st-badge">retard</span>' : '')+'</td><td><span class="st-badge'+(st.available > 0 ? ' on' : '')+'">'+st.available+'</span></td>') +
+            '<td>'+cond+'</td>' + actions + '</tr>' +
+            (editable ? '<tr class="eq-form-row" data-for="'+it.id+'" style="display:none"><td colspan="6"><div class="field-row" style="margin:0">' +
+              (unit ? '' : '<input type="number" min="1" class="eq-mq" placeholder="Quantité" style="flex:0 0 110px"/>') +
+              '<input type="text" class="eq-who" placeholder="À qui / pour quel match"/>' +
+              '<input type="date" class="eq-due" title="Retour prévu" style="flex:0 0 170px"/>' +
+              '<input type="text" class="eq-note" placeholder="Note (facultatif)"/>' +
+              '<button class="btn btn-primary btn-sm eq-save">Enregistrer</button></div></td></tr>' : '');
+        }).join("") + '</tbody></table></div>';
+    });
+    listEl.innerHTML = html;
+  }
 
-  listEl.querySelectorAll("tr[data-id]").forEach(tr => {
+  /* ----- actions sur chaque ligne ----- */
+  if (editable) listEl.querySelectorAll("tr[data-id]").forEach(tr => {
     const it = items.find(x => x.id === tr.dataset.id);
+    const unit = catOf(it.category).tracking === "unite";
     const st = equipStock(it, moves);
     const formRow = listEl.querySelector('tr[data-for="'+it.id+'"]');
     let kind = null;
     const openForm = (k) => {
       kind = k; formRow.style.display = "";
+      formRow.querySelector(".eq-due").style.display = k === "sortie" ? "" : "none";
+      formRow.querySelector(".eq-who").placeholder = k === "sortie" ? "À qui / pour quel match" : "Rendu par";
       formRow.querySelector(".eq-save").textContent = k === "sortie" ? "Enregistrer la sortie" : "Enregistrer le retour";
-      formRow.querySelector(".eq-mq").focus();
+      const first = formRow.querySelector(".eq-mq") || formRow.querySelector(".eq-who");
+      first.focus();
     };
-    tr.querySelector(".eq-out").onclick = () => openForm("sortie");
-    tr.querySelector(".eq-in").onclick = () => openForm("retour");
+    const outBtn = tr.querySelector(".eq-out"), inBtn = tr.querySelector(".eq-in");
+    if (outBtn) outBtn.onclick = () => openForm("sortie");
+    if (inBtn) inBtn.onclick = () => openForm("retour");
     formRow.querySelector(".eq-save").onclick = async () => {
-      const q = Number(formRow.querySelector(".eq-mq").value) || 0;
-      if (q <= 0) { toast("Indiquez une quantité", "error"); return; }
-      if (kind === "sortie" && q > st.available) { toast("Seulement " + st.available + " disponible(s)", "error"); return; }
-      if (kind === "retour" && q > st.out) { toast("Seulement " + st.out + " sorti(s)", "error"); return; }
+      const mq = formRow.querySelector(".eq-mq");
+      const qn = unit ? 1 : (Number(mq.value) || 0);
+      if (qn <= 0) { toast("Indiquez une quantité", "error"); return; }
+      if (kind === "sortie" && qn > st.available) { toast("Seulement " + st.available + " disponible(s)", "error"); return; }
+      if (kind === "retour" && qn > st.out) { toast("Seulement " + st.out + " sorti(s)", "error"); return; }
+      const who = formRow.querySelector(".eq-who").value.trim();
+      if (kind === "sortie" && !who) { toast("Indiquez à qui le matériel est confié", "error"); return; }
       const ok = await run(db.insertMove({
-        id: "mv-" + Date.now(), equipment_id: it.id, kind, quantity: q,
-        who: formRow.querySelector(".eq-who").value.trim(), notes: formRow.querySelector(".eq-note").value.trim(),
+        id: "mv-" + Date.now(), equipment_id: it.id, kind, quantity: qn, who,
+        due_at: kind === "sortie" ? (formRow.querySelector(".eq-due").value || null) : null,
+        notes: formRow.querySelector(".eq-note").value.trim(),
       }), "Mouvement non enregistré");
       if (!ok) return;
       toast(kind === "sortie" ? "Sortie enregistrée" : "Retour enregistré", "success");
       renderEquipmentTab(main);
     };
-    tr.querySelector(".eq-total").onchange = async (e) => {
-      const ok = await run(db.updateEquipment(it.id, { quantity: Math.max(0, Number(e.target.value) || 0) }), "Quantité non modifiée");
+    const totalIn = tr.querySelector(".eq-total");
+    if (totalIn) totalIn.onchange = async (e) => {
+      const v = Math.max(0, Number(e.target.value) || 0);
+      if (v < st.out) { toast(st.out + " sont sortis : le total ne peut pas être plus petit", "error"); e.target.value = it.quantity; return; }
+      const ok = await run(db.updateEquipment(it.id, { quantity: v }), "Quantité non modifiée");
       if (ok) renderEquipmentTab(main);
     };
     tr.querySelector(".eq-cond").onchange = async (e) => {
       await run(db.updateEquipment(it.id, { condition: e.target.value }), "État non modifié");
     };
     tr.querySelector(".eq-del").onclick = async () => {
-      if (!confirm("Supprimer " + it.name + " et son historique ?")) return;
+      if (st.out > 0) { toast("Enregistrez d’abord le retour de ce matériel", "error"); return; }
+      if (!confirm("Supprimer « " + it.name + (it.inventory_code ? " " + it.inventory_code : "") + " » et son historique ?")) return;
       const ok = await run(db.deleteEquipment(it.id), "Équipement non supprimé");
       if (ok) renderEquipmentTab(main);
     };
   });
 
-  const nameOf = id => { const it = items.find(x => x.id === id); return it ? it.name : "?"; };
-  movesEl.innerHTML = moves.length
-    ? '<table class="staff-table"><thead><tr><th>Date</th><th>Mouvement</th><th>Équipement</th><th>Qté</th><th>À qui / match</th><th>Note</th></tr></thead><tbody>' +
-      moves.slice(0, 25).map(m => '<tr><td>'+new Date(m.moved_at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })+'</td>' +
-        '<td><span class="st-badge'+(m.kind === "retour" ? ' on' : '')+'">'+(m.kind === "sortie" ? "Sortie" : "Retour")+'</span></td>' +
-        '<td>'+esc(nameOf(m.equipment_id))+'</td><td>'+m.quantity+'</td><td>'+esc(m.who || "—")+'</td><td>'+esc(m.notes || "")+'</td></tr>').join("") +
-      '</tbody></table>'
+  /* ----- historique ----- */
+  const itemOf = id => items.find(x => x.id === id);
+  document.getElementById("eq-moves").innerHTML = moves.length
+    ? '<table class="staff-table"><thead><tr><th>Date</th><th>Mouvement</th><th>Équipement</th><th>Qté</th><th>Personne / match</th><th>Retour prévu</th><th>Note</th></tr></thead><tbody>' +
+      moves.slice(0, 30).map(m => {
+        const it = itemOf(m.equipment_id);
+        return '<tr><td>'+new Date(m.moved_at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })+'</td>' +
+          '<td><span class="st-badge'+(m.kind === "retour" ? ' on' : ' warn')+'">'+(m.kind === "sortie" ? "Sortie" : "Retour")+'</span></td>' +
+          '<td>'+esc(it ? it.name + (it.inventory_code ? " · " + it.inventory_code : "") : "?")+'</td><td>'+m.quantity+'</td>' +
+          '<td>'+esc(m.who || "—")+'</td><td>'+(m.due_at ? fmtShortDate(m.due_at) : "")+'</td><td>'+esc(m.notes || "")+'</td></tr>';
+      }).join("") + '</tbody></table>'
     : '<p class="empty-note">Aucun mouvement pour le moment.</p>';
 }
 

@@ -302,3 +302,14 @@
   .eq-sub { color: var(--textDim); font-size: 12px; margin-top: 2px; }
   .eq-actions { white-space: nowrap; display: flex; gap: 6px; align-items: center; }
   .eq-form-row td { background: var(--surfaceAlt); }
+  .st-badge.warn { background: rgba(245,197,66,0.15); color: #f5c542; }
+  .eq-group { margin-bottom: 18px; }
+  .eq-group-head { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 2px 8px; border-bottom: 1px solid var(--border); }
+  .eq-group-head b { font-size: 15px; color: var(--titleColor); }
+  .eq-group-head span { color: var(--textDim); font-size: 12.5px; }
+  .eq-code { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: var(--bg2); padding: 3px 7px; border-radius: 6px; }
+  .eq-cats summary { cursor: pointer; list-style: none; }
+  .eq-cats summary::-webkit-details-marker { display: none; }
+  .eq-cats summary h3::after { content: " \25BE"; color: var(--textDim); font-size: 13px; }
+  .eq-cat-list { display: flex; flex-direction: column; gap: 6px; }
+  .eq-cat-list .left { flex-direction: column; align-items: flex-start; gap: 2px; }
