@@ -316,3 +316,26 @@
   .eq-hist-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
   .eq-hist-head h3 { margin: 0; }
   .eq-more { display: flex; gap: 8px; justify-content: center; margin-top: 14px; }
+  .eq-edit-row td { background: var(--surfaceAlt); }
+  .eq-edit-row .field-row { margin-bottom: 10px; }
+  /* PARTENAIRES */
+  .pt-logo { border-radius: 12px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; }
+  .pt-logo img { width: 100%; height: 100%; object-fit: contain; padding: 4px; }
+  .pt-logo.empty { background: var(--gradient); color: #fff; font-weight: 800; font-size: 14px; }
+  .pt-row { border-radius: 12px; background: var(--surfaceAlt); margin-bottom: 8px; }
+  .pt-head { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+  .pt-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .pt-info span { color: var(--textDim); font-size: 12.5px; }
+  .pt-late { color: #f5c542; font-style: normal; font-weight: 700; }
+  .pt-body { padding: 4px 14px 16px; border-top: 1px solid var(--border); }
+  .pt-body h4 { margin: 14px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--titleColor); }
+  .pt-file, .pt-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--textDim); }
+  .pt-file input { font-size: 12px; color: var(--textDim); }
+  .pt-public-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+  .pt-public-grid.big { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+  .pt-card { display: flex; align-items: center; gap: 14px; padding: 14px; border-radius: 14px; background: var(--surfaceAlt); border: 1px solid var(--border); color: var(--text); text-decoration: none; transition: border-color .2s ease; }
+  a.pt-card:hover { border-color: var(--primary); }
+  .pt-card b { font-size: 15px; }
+  .pt-card p { margin: 4px 0 0; color: var(--textDim); font-size: 13px; line-height: 1.4; }
+  .field-row .pt-check, .field-row .pt-file { flex: 0 0 auto; }
+  .field-row .pt-check input, .field-row .pt-file input { flex: 0 0 auto; width: auto; }

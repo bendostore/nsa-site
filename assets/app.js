@@ -65,6 +65,7 @@ const state = {
   editions: { HIGH_SCHOOL: "2026 Championship", UNIVERSITY: "2026 Championship" },
   footer: { address: "", social: { instagram: "", tiktok: "", youtube: "" } },
   managePlayersTeamId: null,
+  partners: [],          /* partenaires affichés sur le site */
   saving: false,
   data: {
     HIGH_SCHOOL: { teams: [], bracket: emptyBracket(), sliders: [], trophyLogo: null, matches: [] },
@@ -154,6 +155,7 @@ const STAFF_TABS = [
   ["sliders-admin", "Sliders",         () => can("ambassadrice", "coordination")],
   ["calendar-admin","Calendrier",      () => can("dir_sport")],
   ["equipment",     "Équipements",     () => can("dir_logistique", "coordination", "chef_sport")],
+  ["partners-admin","Partenaires",     () => can("dir_partenariat", "comptable", "coordination")],
   ["settings",      "Settings",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
@@ -226,6 +228,11 @@ const db = {
     slidersRes.data.forEach(r => {
       state.data[r.competition].sliders.push({ id: r.id, url: r.url, caption: r.caption || "" });
     });
+
+    /* Partenaires : chargés à part, comme le calendrier. */
+    const partnersRes = await sb.from("partners").select("*").order("sort_order").order("name");
+    if (partnersRes.error) console.warn("partenaires indisponibles", partnersRes.error.message);
+    else state.partners = partnersRes.data.filter(p => p.visible);
 
     /* Calendrier : chargé à part, pour que le site marche même si la table
        n'existe pas encore (script supabase/05_calendrier.sql pas lancé). */
@@ -331,6 +338,25 @@ const db = {
   updateEquipment(id, patch) { return sb.from("equipment").update(patch).eq("id", id); },
   deleteEquipment(id) { return sb.from("equipment").delete().eq("id", id); },
   insertMove(row) { return sb.from("equipment_moves").insert(row); },
+
+  /* --- partenaires --- */
+  async loadPartnersAdmin() {
+    const [p, d, k] = await Promise.all([
+      sb.from("partners").select("*").order("sort_order").order("name"),
+      sb.from("partner_details").select("*"),
+      sb.from("partner_contracts").select("*").order("start_date", { ascending: false }),
+    ]);
+    if (p.error) throw p.error;
+    /* Dossier et contrats : réservés à certains postes ; vides sinon. */
+    return { partners: p.data, details: d.error ? [] : d.data, contracts: k.error ? [] : k.data };
+  },
+  insertPartner(row) { return sb.from("partners").insert(row); },
+  updatePartner(id, patch) { return sb.from("partners").update(patch).eq("id", id); },
+  deletePartner(id) { return sb.from("partners").delete().eq("id", id); },
+  savePartnerDetails(row) { return sb.from("partner_details").upsert(row); },
+  insertContract(row) { return sb.from("partner_contracts").insert(row); },
+  updateContract(id, patch) { return sb.from("partner_contracts").update(patch).eq("id", id); },
+  deleteContract(id) { return sb.from("partner_contracts").delete().eq("id", id); },
 
   validateTie(id) { return sb.from("ties").update({ validated: true }).eq("id", id); },
 
@@ -629,7 +655,7 @@ function renderHeader() {
 
   const tabsEl = document.getElementById("tabs");
   tabsEl.innerHTML = "";
-  const pub = [["home","Home"],["calendar","Calendar"],["teams","Teams"],["scorers","Top Scorers"],["assists","Top Assists"]];
+  const pub = [["home","Home"],["calendar","Calendar"],["teams","Teams"],["scorers","Top Scorers"],["assists","Top Assists"],["partners","Partners"]];
   const adm = STAFF_TABS.filter(t => t[2]()).map(t => [t[0], t[1]]);
   const list = isStaff() ? adm.concat(pub) : pub;
   list.forEach(([key,label]) => {
@@ -2158,6 +2184,7 @@ async function renderEquipmentTab(main) {
             ? '<td class="eq-actions">' +
                 ((unit ? st.out === 0 : st.available > 0) ? '<button class="btn btn-subtle btn-sm eq-out">Sortie</button>' : '') +
                 (st.out > 0 ? '<button class="btn btn-subtle btn-sm eq-in">Retour</button>' : '') +
+                '<button class="icon-btn eq-edit" title="Modifier">'+icon("edit",15)+'</button>' +
                 '<button class="icon-btn danger eq-del" title="Supprimer">'+icon("trash",15)+'</button></td>'
             : '';
           const desc = '<b>'+esc(it.name)+'</b>' + ((it.brand || it.model) ? '<div class="eq-sub">'+esc([it.brand, it.model].filter(Boolean).join(" "))+'</div>' : '') + (it.location ? '<div class="eq-sub">'+esc(it.location)+'</div>' : '');
@@ -2171,7 +2198,20 @@ async function renderEquipmentTab(main) {
               '<input type="text" class="eq-who" placeholder="À qui / pour quel match"/>' +
               '<input type="date" class="eq-due" title="Retour prévu" style="flex:0 0 170px"/>' +
               '<input type="text" class="eq-note" placeholder="Note (facultatif)"/>' +
-              '<button class="btn btn-primary btn-sm eq-save">Enregistrer</button></div></td></tr>' : '');
+              '<button class="btn btn-primary btn-sm eq-save">Enregistrer</button></div></td></tr>' +
+              '<tr class="eq-edit-row" data-edit="'+it.id+'" style="display:none"><td colspan="6">' +
+                '<div class="field-row"><input type="text" class="ed-name" value="'+esc(it.name)+'" placeholder="Désignation" style="flex:2 1 220px"/>' +
+                  '<input type="text" class="ed-brand" value="'+esc(it.brand || "")+'" placeholder="Marque"/>' +
+                  (unit ? '<input type="text" class="ed-model" value="'+esc(it.model || "")+'" placeholder="Modèle"/>' : '') +
+                  '<select class="ed-cat">'+categories.filter(c2 => c2.tracking === c.tracking).map(c2 => '<option value="'+c2.id+'"'+(c2.id === it.category ? ' selected' : '')+'>'+esc(c2.name)+'</option>').join("")+'</select></div>' +
+                '<div class="field-row" style="margin:0">' +
+                  (unit ? '<input type="text" class="ed-serial" value="'+esc(it.serial_number || "")+'" placeholder="N° de série"/>' +
+                          '<input type="text" class="ed-code" value="'+esc(it.inventory_code || "")+'" placeholder="Code inventaire"/>' : '') +
+                  '<input type="text" class="ed-loc" value="'+esc(it.location || "")+'" placeholder="Lieu de stockage"/>' +
+                  '<input type="date" class="ed-date" value="'+(it.purchase_date || "")+'" title="Date d\u2019achat" style="flex:0 0 170px"/>' +
+                  '<button class="btn btn-primary btn-sm ed-save">'+icon("check",14)+' Enregistrer</button>' +
+                  '<button class="btn btn-ghost btn-sm ed-cancel">Annuler</button></div>' +
+              '</td></tr>' : '');
         }).join("") + '</tbody></table></div>';
     });
     listEl.innerHTML = html;
@@ -2186,6 +2226,7 @@ async function renderEquipmentTab(main) {
     let kind = null;
     const openForm = (k) => {
       kind = k; formRow.style.display = "";
+      const er = listEl.querySelector('tr[data-edit="'+it.id+'"]'); if (er) er.style.display = "none";
       formRow.querySelector(".eq-due").style.display = k === "sortie" ? "" : "none";
       formRow.querySelector(".eq-who").placeholder = k === "sortie" ? "À qui / pour quel match" : "Rendu par";
       formRow.querySelector(".eq-save").textContent = k === "sortie" ? "Enregistrer la sortie" : "Enregistrer le retour";
@@ -2221,6 +2262,33 @@ async function renderEquipmentTab(main) {
     };
     tr.querySelector(".eq-cond").onchange = async (e) => {
       await run(db.updateEquipment(it.id, { condition: e.target.value }), "État non modifié");
+    };
+    const editRow = listEl.querySelector('tr[data-edit="'+it.id+'"]');
+    tr.querySelector(".eq-edit").onclick = () => {
+      formRow.style.display = "none";
+      editRow.style.display = editRow.style.display === "none" ? "" : "none";
+    };
+    editRow.querySelector(".ed-cancel").onclick = () => { editRow.style.display = "none"; };
+    editRow.querySelector(".ed-save").onclick = async () => {
+      const val = cls => { const el = editRow.querySelector(cls); return el ? el.value.trim() : undefined; };
+      const patch = {
+        name: val(".ed-name"), brand: val(".ed-brand"), category: val(".ed-cat"),
+        location: val(".ed-loc"), purchase_date: val(".ed-date") || null,
+      };
+      if (!patch.name) { toast("La désignation est obligatoire", "error"); return; }
+      if (unit) {
+        patch.model = val(".ed-model");
+        patch.serial_number = val(".ed-serial");
+        patch.inventory_code = (val(".ed-code") || "").toUpperCase();
+        const clash = (field, label) => patch[field] && items.some(o => o.id !== it.id && (o[field] || "").toLowerCase() === patch[field].toLowerCase())
+          ? label : null;
+        const dup = clash("serial_number", "Ce n° de série") || clash("inventory_code", "Ce code d\u2019inventaire");
+        if (dup) { toast(dup + " est déjà utilisé par un autre équipement", "error"); return; }
+      }
+      const ok = await run(db.updateEquipment(it.id, patch), "Équipement non modifié");
+      if (!ok) return;
+      toast("Équipement modifié", "success");
+      renderEquipmentTab(main);
     };
     tr.querySelector(".eq-del").onclick = async () => {
       if (st.out > 0) { toast("Enregistrez d’abord le retour de ce matériel", "error"); return; }
@@ -2275,6 +2343,225 @@ async function renderEquipmentTab(main) {
   };
 }
 
+/* ---------------- PARTENAIRES (Directeur de partenariat) ----------------
+   partners : vitrine publique. partner_details et partner_contracts : interne
+   (partenariat, comptable, coordination, président, informatique). */
+const PARTNER_TIERS = { principal: "Partenaire principal", officiel: "Partenaire officiel", soutien: "Soutien", media: "Partenaire média" };
+const PARTNER_SCOPES = { ALL: "Les deux compétitions", HIGH_SCHOOL: "High School", UNIVERSITY: "University" };
+const CONTRACT_STATUS = { negociation: "En négociation", signe: "Signé", termine: "Terminé", annule: "Annulé" };
+let ptView = { q: "", tier: "", open: null };
+
+function partnerLogoHtml(p, size) {
+  return p.logo_url
+    ? '<div class="pt-logo" style="width:'+size+'px;height:'+size+'px"><img src="'+p.logo_url+'" alt="'+esc(p.name)+'"/></div>'
+    : '<div class="pt-logo empty" style="width:'+size+'px;height:'+size+'px">'+esc(initials(p.name))+'</div>';
+}
+function daysUntil(d) { return d ? Math.ceil((new Date(d + "T23:59:59") - Date.now()) / 86400000) : null; }
+function fmtMoney(n, cur) { return n == null ? "" : Number(n).toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + " " + cur; }
+
+/* Vitrine publique. */
+function renderPartnersTab(main) {
+  const list = state.partners.filter(p => p.scope === "ALL" || p.scope === state.competition);
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("users",16)+'</span>Partners</div>' +
+    (list.length ? Object.keys(PARTNER_TIERS).map(tier => {
+      const g = list.filter(p => p.tier === tier);
+      if (!g.length) return "";
+      return '<div class="panel"><h3>'+esc(PARTNER_TIERS[tier])+'</h3><div class="pt-public-grid'+(tier === "principal" ? " big" : "")+'">' +
+        g.map(p => {
+          const inner = partnerLogoHtml(p, tier === "principal" ? 96 : 64) + '<div><b>'+esc(p.name)+'</b>'+(p.description ? '<p>'+esc(p.description)+'</p>' : '')+'</div>';
+          return p.website ? '<a class="pt-card" href="'+esc(p.website)+'" target="_blank" rel="noopener noreferrer">'+inner+'</a>' : '<div class="pt-card">'+inner+'</div>';
+        }).join("") + '</div></div>';
+    }).join("") : '<div class="panel"><p class="empty-note" style="margin:0">Nos partenaires seront bientôt présentés ici.</p></div>');
+}
+
+async function renderPartnersAdminTab(main) {
+  const editable = can("dir_partenariat");
+  main.innerHTML =
+    '<div class="section-title"><span class="dot">'+icon("users",16)+'</span>Partenaires</div>' +
+    '<div id="pt-root"><p class="empty-note">Chargement…</p></div>';
+  let data;
+  try { data = await db.loadPartnersAdmin(); }
+  catch (e) {
+    const msg = /does not exist|relation|schema cache/i.test(e.message || "") ? "Lancez d’abord le script supabase/08_partenaires.sql dans Supabase." : e.message;
+    document.getElementById("pt-root").innerHTML = '<div class="panel"><p class="empty-note" style="margin:0">Partenaires indisponibles : '+esc(msg)+'</p></div>';
+    return;
+  }
+  const root = document.getElementById("pt-root");
+  if (!root) return;
+  const { partners, details, contracts } = data;
+  const detOf = id => details.find(d => d.partner_id === id) || { partner_id: id, contact_name: "", contact_role: "", contact_email: "", contact_phone: "", notes: "" };
+  const conOf = id => contracts.filter(k => k.partner_id === id);
+
+  /* Résumé : contrats signés en cours, montants par devise, échéances proches. */
+  const active = contracts.filter(k => k.status === "signe" && (!k.end_date || daysUntil(k.end_date) >= 0));
+  const totals = {};
+  active.forEach(k => { if (k.amount != null) totals[k.currency] = (totals[k.currency] || 0) + Number(k.amount); });
+  const soon = active.filter(k => k.end_date && daysUntil(k.end_date) <= 30);
+  const q = ptView.q.trim().toLowerCase();
+  const visibleList = partners.filter(p => (!ptView.tier || p.tier === ptView.tier) &&
+    (!q || [p.name, p.description, p.website, detOf(p.id).contact_name].join(" ").toLowerCase().includes(q)));
+
+  root.innerHTML =
+    '<div class="dash-stats">' +
+      '<div class="dash-stat"><b>'+partners.length+'</b><span>partenaires ('+partners.filter(p => p.visible).length+' affichés sur le site)</span></div>' +
+      '<div class="dash-stat"><b>'+active.length+'</b><span>contrats signés en cours</span></div>' +
+      '<div class="dash-stat"><b>'+(Object.keys(totals).map(c => fmtMoney(totals[c], c)).join(" + ") || "0")+'</b><span>montant des contrats en cours</span></div>' +
+      '<div class="dash-stat'+(soon.length ? ' alert' : '')+'"><b>'+soon.length+'</b><span>contrats qui finissent dans 30 jours</span></div>' +
+    '</div>' +
+    (editable ?
+    '<div class="panel"><h3>Ajouter un partenaire</h3>' +
+      '<div class="field-row"><input type="text" id="pt-name" placeholder="Nom du partenaire" style="flex:2 1 240px"/>' +
+        '<select id="pt-tier">'+Object.keys(PARTNER_TIERS).map(k => '<option value="'+k+'"'+(k === "officiel" ? " selected" : "")+'>'+PARTNER_TIERS[k]+'</option>').join("")+'</select>' +
+        '<select id="pt-scope">'+Object.keys(PARTNER_SCOPES).map(k => '<option value="'+k+'">'+PARTNER_SCOPES[k]+'</option>').join("")+'</select></div>' +
+      '<div class="field-row"><input type="text" id="pt-site" placeholder="Site web (https://…)"/><input type="text" id="pt-desc" placeholder="Phrase de présentation (facultatif)" style="flex:2 1 260px"/></div>' +
+      '<div class="field-row" style="margin:0;align-items:center"><label class="pt-file">Logo <input type="file" id="pt-logo" accept="image/*"/></label>' +
+        '<label class="pt-check"><input type="checkbox" id="pt-visible" checked/> Afficher sur le site public</label>' +
+        '<button class="btn btn-primary" id="pt-add" style="margin-left:auto">'+icon("plus",15)+' Ajouter</button></div>' +
+    '</div>' : '') +
+    '<div class="panel"><h3>Liste des partenaires</h3>' +
+      '<div class="field-row"><input type="text" id="pt-search" placeholder="Rechercher un partenaire ou un contact…" value="'+esc(ptView.q)+'" style="flex:2 1 300px"/>' +
+        '<select id="pt-filter"><option value="">Tous les niveaux</option>'+Object.keys(PARTNER_TIERS).map(k => '<option value="'+k+'"'+(k === ptView.tier ? " selected" : "")+'>'+PARTNER_TIERS[k]+'</option>').join("")+'</select></div>' +
+      '<div id="pt-list"></div></div>';
+
+  /* ----- ajout ----- */
+  if (editable) document.getElementById("pt-add").onclick = async () => {
+    const name = document.getElementById("pt-name").value.trim();
+    if (!name) { toast("Indiquez le nom du partenaire", "error"); return; }
+    const file = document.getElementById("pt-logo").files[0];
+    const logo = file ? await uploadImageOrNull(file, "partners") : null;
+    const row = {
+      id: "pt-" + Date.now(), name, logo_url: logo,
+      tier: document.getElementById("pt-tier").value, scope: document.getElementById("pt-scope").value,
+      website: normalizeUrl(document.getElementById("pt-site").value), description: document.getElementById("pt-desc").value.trim(),
+      visible: document.getElementById("pt-visible").checked, sort_order: partners.length,
+    };
+    const ok = await run(db.insertPartner(row), "Partenaire non ajouté");
+    if (!ok) return;
+    toast("Partenaire ajouté", "success");
+    ptView.open = row.id;
+    await reloadFromDb();
+    renderPartnersAdminTab(main);
+  };
+  let st = null;
+  document.getElementById("pt-search").oninput = (e) => { clearTimeout(st); st = setTimeout(() => { ptView.q = e.target.value; renderPartnersAdminTab(main).then(() => { const s = document.getElementById("pt-search"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }); }, 350); };
+  document.getElementById("pt-filter").onchange = (e) => { ptView.tier = e.target.value; renderPartnersAdminTab(main); };
+
+  /* ----- liste ----- */
+  const listEl = document.getElementById("pt-list");
+  if (!partners.length) { listEl.innerHTML = '<p class="empty-note">Aucun partenaire enregistré.</p>'; return; }
+  if (!visibleList.length) { listEl.innerHTML = '<p class="empty-note">Aucun partenaire ne correspond.</p>'; return; }
+  listEl.innerHTML = visibleList.map(p => {
+    const ks = conOf(p.id), d = detOf(p.id), open = ptView.open === p.id;
+    const next = ks.filter(k => k.status === "signe" && k.end_date).sort((a, b) => a.end_date < b.end_date ? -1 : 1)[0];
+    const left = next ? daysUntil(next.end_date) : null;
+    return '<div class="pt-row'+(open ? ' open' : '')+'" data-id="'+p.id+'">' +
+      '<div class="pt-head">' + partnerLogoHtml(p, 44) +
+        '<div class="pt-info"><b>'+esc(p.name)+'</b><span>'+esc(PARTNER_TIERS[p.tier])+' · '+esc(PARTNER_SCOPES[p.scope])+' · '+ks.length+' contrat(s)' +
+          (left != null ? (left < 0 ? ' · <em class="pt-late">contrat terminé</em>' : left <= 30 ? ' · <em class="pt-late">fin dans '+left+' j</em>' : ' · fin le '+fmtShortDate(next.end_date)) : '') + '</span></div>' +
+        '<span class="st-badge'+(p.visible ? ' on' : '')+'">'+(p.visible ? 'Sur le site' : 'Masqué')+'</span>' +
+        '<button class="btn btn-subtle btn-sm pt-toggle">'+(open ? 'Fermer' : 'Dossier')+'</button>' +
+      '</div>' +
+      (open ? '<div class="pt-body">' +
+        /* fiche publique */
+        (editable ?
+          '<h4>Fiche publique</h4>' +
+          '<div class="field-row"><input type="text" class="f-name" value="'+esc(p.name)+'" style="flex:2 1 220px"/>' +
+            '<select class="f-tier">'+Object.keys(PARTNER_TIERS).map(k => '<option value="'+k+'"'+(k === p.tier ? " selected" : "")+'>'+PARTNER_TIERS[k]+'</option>').join("")+'</select>' +
+            '<select class="f-scope">'+Object.keys(PARTNER_SCOPES).map(k => '<option value="'+k+'"'+(k === p.scope ? " selected" : "")+'>'+PARTNER_SCOPES[k]+'</option>').join("")+'</select></div>' +
+          '<div class="field-row"><input type="text" class="f-site" value="'+esc(p.website)+'" placeholder="Site web"/><input type="text" class="f-desc" value="'+esc(p.description)+'" placeholder="Présentation" style="flex:2 1 260px"/></div>' +
+          '<div class="field-row" style="align-items:center"><label class="pt-file">Changer le logo <input type="file" class="f-logo" accept="image/*"/></label>' +
+            '<label class="pt-check"><input type="checkbox" class="f-visible"'+(p.visible ? " checked" : "")+'/> Afficher sur le site public</label>' +
+            '<button class="btn btn-primary btn-sm f-save" style="margin-left:auto">'+icon("check",14)+' Enregistrer</button>' +
+            '<button class="btn btn-danger btn-sm f-del">'+icon("trash",14)+' Supprimer</button></div>'
+          : (p.website ? '<p class="desc">Site : '+esc(p.website)+'</p>' : '')) +
+        /* contact */
+        '<h4>Contact</h4>' +
+        (editable
+          ? '<div class="field-row"><input type="text" class="c-name" value="'+esc(d.contact_name)+'" placeholder="Nom du contact"/><input type="text" class="c-role" value="'+esc(d.contact_role)+'" placeholder="Fonction"/>' +
+              '<input type="email" class="c-email" value="'+esc(d.contact_email)+'" placeholder="E-mail"/><input type="text" class="c-phone" value="'+esc(d.contact_phone)+'" placeholder="Téléphone"/></div>' +
+            '<div class="field-row"><input type="text" class="c-notes" value="'+esc(d.notes)+'" placeholder="Notes internes" style="flex:3 1 300px"/><button class="btn btn-subtle btn-sm c-save">Enregistrer le contact</button></div>'
+          : '<p class="desc">'+(d.contact_name ? esc(d.contact_name)+(d.contact_role ? ' ('+esc(d.contact_role)+')' : '')+(d.contact_email ? ' · '+esc(d.contact_email) : '')+(d.contact_phone ? ' · '+esc(d.contact_phone) : '') : 'Aucun contact enregistré.')+(d.notes ? '<br/>'+esc(d.notes) : '')+'</p>') +
+        /* contrats */
+        '<h4>Contrats</h4>' +
+        (ks.length ? '<table class="staff-table"><thead><tr><th>Intitulé</th><th>Période</th><th>Montant</th><th>En nature</th><th>Statut</th>'+(editable ? '<th></th>' : '')+'</tr></thead><tbody>' +
+          ks.map(k => '<tr data-k="'+k.id+'"><td><b>'+esc(k.title)+'</b>'+(k.notes ? '<div class="eq-sub">'+esc(k.notes)+'</div>' : '')+'</td>' +
+            '<td>'+(k.start_date ? fmtShortDate(k.start_date) : '?')+' → '+(k.end_date ? fmtShortDate(k.end_date) : '?')+'</td>' +
+            '<td>'+(k.amount != null ? fmtMoney(k.amount, k.currency) : '—')+'</td><td>'+esc(k.in_kind || '—')+'</td>' +
+            '<td>'+(editable ? '<select class="k-status">'+Object.keys(CONTRACT_STATUS).map(s2 => '<option value="'+s2+'"'+(s2 === k.status ? " selected" : "")+'>'+CONTRACT_STATUS[s2]+'</option>').join("")+'</select>' : esc(CONTRACT_STATUS[k.status]))+'</td>' +
+            (editable ? '<td><button class="icon-btn danger k-del" title="Supprimer">'+icon("trash",15)+'</button></td>' : '')+'</tr>').join("") +
+          '</tbody></table>' : '<p class="empty-note">Aucun contrat.</p>') +
+        (editable ?
+          '<div class="field-row" style="margin-top:12px"><input type="text" class="k-title" placeholder="Intitulé (ex. Sponsoring saison 2026)" style="flex:2 1 240px"/>' +
+            '<input type="date" class="k-start" title="Début" style="flex:0 0 165px"/><input type="date" class="k-end" title="Fin" style="flex:0 0 165px"/></div>' +
+          '<div class="field-row" style="margin:0"><input type="number" class="k-amount" placeholder="Montant" min="0" step="0.01" style="flex:0 0 140px"/>' +
+            '<select class="k-cur" style="flex:0 0 90px"><option>USD</option><option>CDF</option><option>EUR</option></select>' +
+            '<input type="text" class="k-kind" placeholder="Apport en nature (facultatif)"/>' +
+            '<select class="k-st" style="flex:0 0 160px">'+Object.keys(CONTRACT_STATUS).map(s2 => '<option value="'+s2+'">'+CONTRACT_STATUS[s2]+'</option>').join("")+'</select>' +
+            '<input type="text" class="k-notes" placeholder="Note"/>' +
+            '<button class="btn btn-primary btn-sm k-add">'+icon("plus",14)+' Ajouter le contrat</button></div>' : '') +
+      '</div>' : '') +
+    '</div>';
+  }).join("");
+
+  listEl.querySelectorAll(".pt-row").forEach(row => {
+    const p = partners.find(x => x.id === row.dataset.id);
+    row.querySelector(".pt-toggle").onclick = () => { ptView.open = ptView.open === p.id ? null : p.id; renderPartnersAdminTab(main); };
+    if (!editable || ptView.open !== p.id) return;
+    const v = cls => row.querySelector(cls).value.trim();
+    row.querySelector(".f-save").onclick = async () => {
+      const patch = { name: v(".f-name"), tier: v(".f-tier"), scope: v(".f-scope"), website: normalizeUrl(v(".f-site")), description: v(".f-desc"), visible: row.querySelector(".f-visible").checked };
+      if (!patch.name) { toast("Le nom est obligatoire", "error"); return; }
+      const file = row.querySelector(".f-logo").files[0];
+      if (file) { const url = await uploadImageOrNull(file, "partners"); if (url) patch.logo_url = url; }
+      const ok = await run(db.updatePartner(p.id, patch), "Partenaire non modifié");
+      if (!ok) return;
+      toast("Fiche enregistrée", "success");
+      await reloadFromDb();
+      renderPartnersAdminTab(main);
+    };
+    row.querySelector(".f-del").onclick = async () => {
+      if (!confirm("Supprimer " + p.name + ", son contact et ses contrats ?")) return;
+      const ok = await run(db.deletePartner(p.id), "Partenaire non supprimé");
+      if (!ok) return;
+      ptView.open = null;
+      await reloadFromDb();
+      renderPartnersAdminTab(main);
+    };
+    row.querySelector(".c-save").onclick = async () => {
+      const ok = await run(db.savePartnerDetails({ partner_id: p.id, contact_name: v(".c-name"), contact_role: v(".c-role"), contact_email: v(".c-email"), contact_phone: v(".c-phone"), notes: v(".c-notes") }), "Contact non enregistré");
+      if (ok) toast("Contact enregistré", "success");
+    };
+    row.querySelectorAll("tr[data-k]").forEach(tr => {
+      const id = tr.dataset.k;
+      tr.querySelector(".k-status").onchange = async (e) => { await run(db.updateContract(id, { status: e.target.value }), "Statut non modifié"); renderPartnersAdminTab(main); };
+      tr.querySelector(".k-del").onclick = async () => {
+        if (!confirm("Supprimer ce contrat ?")) return;
+        const ok = await run(db.deleteContract(id), "Contrat non supprimé");
+        if (ok) renderPartnersAdminTab(main);
+      };
+    });
+    row.querySelector(".k-add").onclick = async () => {
+      const title = v(".k-title");
+      if (!title) { toast("Indiquez l’intitulé du contrat", "error"); return; }
+      const start = v(".k-start") || null, end = v(".k-end") || null;
+      if (start && end && end < start) { toast("La fin est avant le début", "error"); return; }
+      const amount = v(".k-amount");
+      const ok = await run(db.insertContract({
+        id: "k-" + Date.now(), partner_id: p.id, title, start_date: start, end_date: end,
+        amount: amount === "" ? null : Number(amount), currency: v(".k-cur"), in_kind: v(".k-kind"), status: v(".k-st"), notes: v(".k-notes"),
+      }), "Contrat non ajouté");
+      if (!ok) return;
+      toast("Contrat ajouté", "success");
+      renderPartnersAdminTab(main);
+    };
+  });
+}
+function normalizeUrl(u) {
+  u = String(u || "").trim();
+  if (!u) return "";
+  return /^https?:\/\//i.test(u) ? u : "https://" + u;
+}
+
 /* ---------------- ESPACE CADRES : TABLEAU DE BORD ---------------- */
 const TAB_HELP = {
   "bracket":       "Saisir les scores et suivre le tableau final.",
@@ -2283,13 +2570,13 @@ const TAB_HELP = {
   "settings":      "Logo, adresse, réseaux sociaux, noms d'édition.",
   "calendar-admin":"Dates, heures et terrains des matchs.",
   "equipment":     "Inventaire, sorties et retours du matériel.",
+  "partners-admin":"Partenaires, contacts et contrats.",
   "staff":         "Comptes des cadres et leurs postes.",
 };
 /* Outils prévus dans les prochaines étapes, par poste. */
 const COMING_SOON = {
   coordination:    ["Messages du formulaire de contact", "Annonces internes aux cadres"],
   drh:             ["Page publique « Notre équipe »"],
-  dir_partenariat: ["Page Partenaires et suivi des contrats"],
   ambassadrice:    ["Actualités du site", "Réseaux sociaux"],
   comptable:       ["Recettes, dépenses, frais d'inscription, sponsors"],
 };
@@ -2510,6 +2797,8 @@ function renderAll() {
   else if (state.tab === "calendar") renderCalendarTab(content);
   else if (state.tab === "calendar-admin" && canTab("calendar-admin")) renderCalendarAdminTab(content);
   else if (state.tab === "equipment" && canTab("equipment")) renderEquipmentTab(content);
+  else if (state.tab === "partners-admin" && canTab("partners-admin")) renderPartnersAdminTab(content);
+  else if (state.tab === "partners") renderPartnersTab(content);
   else if (state.tab === "scorers") renderScorersTab(content);
   else if (state.tab === "assists") renderAssistsTab(content);
   else if (state.tab === "dashboard" && canTab("dashboard")) renderDashboardTab(content);
@@ -2547,6 +2836,7 @@ function subscribeRealtime() {
     .on("postgres_changes", { event: "*", schema: "public", table: "sliders" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "settings" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "matches" }, scheduleReload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "partners" }, scheduleReload)
     .subscribe();
 }
 
