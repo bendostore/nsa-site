@@ -153,7 +153,7 @@ const STAFF_TABS = [
   ["manage-teams",  "Manage Teams",    () => can("dir_sport", "chef_sport")],
   ["sliders-admin", "Sliders",         () => can("ambassadrice", "coordination")],
   ["calendar-admin","Calendrier",      () => can("dir_sport")],
-  ["equipment",     "Équipements",     () => can("dir_logistique", "coordination")],
+  ["equipment",     "Équipements",     () => can("dir_logistique", "coordination", "chef_sport")],
   ["settings",      "Settings",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
