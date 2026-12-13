@@ -153,6 +153,7 @@ const STAFF_TABS = [
   ["manage-teams",  "Manage Teams",    () => can("dir_sport", "chef_sport")],
   ["sliders-admin", "Sliders",         () => can("ambassadrice", "coordination")],
   ["calendar-admin","Calendrier",      () => can("dir_sport")],
+  ["equipment",     "Équipements",     () => can("dir_logistique")],
   ["settings",      "Settings",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
@@ -303,6 +304,21 @@ const db = {
   },
   updateMatch(id, patch) { return sb.from("matches").update(patch).eq("id", id); },
   deleteMatch(id) { return sb.from("matches").delete().eq("id", id); },
+
+  /* --- équipements (données internes, chargées à l'ouverture de l'onglet) --- */
+  async loadEquipment() {
+    const [items, moves] = await Promise.all([
+      sb.from("equipment").select("*").order("category").order("name"),
+      sb.from("equipment_moves").select("*").order("moved_at", { ascending: false }),
+    ]);
+    if (items.error) throw items.error;
+    if (moves.error) throw moves.error;
+    return { items: items.data, moves: moves.data };
+  },
+  insertEquipment(row) { return sb.from("equipment").insert(row); },
+  updateEquipment(id, patch) { return sb.from("equipment").update(patch).eq("id", id); },
+  deleteEquipment(id) { return sb.from("equipment").delete().eq("id", id); },
+  insertMove(row) { return sb.from("equipment_moves").insert(row); },
 
   validateTie(id) { return sb.from("ties").update({ validated: true }).eq("id", id); },
 
@@ -1897,6 +1913,127 @@ function renderCalendarAdminTab(main) {
   });
 }
 
+/* ---------------- ÉQUIPEMENTS (Directeur de la logistique) ---------------- */
+const EQUIP_CATEGORIES = { ballons: "Ballons", tenues: "Maillots et tenues", chasubles: "Chasubles", terrain: "Buts, filets, plots", medical: "Matériel médical", sono: "Sono et affichage", autre: "Autre" };
+const EQUIP_CONDITION = { bon: "Bon état", use: "Usé", hs: "Hors service" };
+function equipStock(item, moves) {
+  let out = 0;
+  moves.forEach(m => { if (m.equipment_id === item.id) out += m.kind === "sortie" ? m.quantity : -m.quantity; });
+  out = Math.max(0, out);
+  return { out, available: Math.max(0, item.quantity - out) };
+}
+async function renderEquipmentTab(main) {
+  main.innerHTML =
+    '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Équipements</div>' +
+    '<div class="panel"><h3>Ajouter un équipement</h3>' +
+    '<p class="desc">Inventaire commun aux deux compétitions. Les visiteurs ne le voient pas.</p>' +
+    '<div class="field-row"><input type="text" id="eq-name" placeholder="Nom (ex. Ballons taille 5)" style="flex:2 1 240px"/>' +
+      '<select id="eq-cat">'+Object.keys(EQUIP_CATEGORIES).map(k => '<option value="'+k+'">'+EQUIP_CATEGORIES[k]+'</option>').join("")+'</select>' +
+      '<input type="number" id="eq-qty" min="0" placeholder="Quantité" style="flex:0 0 110px"/></div>' +
+    '<div class="field-row"><input type="text" id="eq-loc" placeholder="Lieu de stockage"/>' +
+      '<select id="eq-cond" style="flex:0 0 160px">'+Object.keys(EQUIP_CONDITION).map(k => '<option value="'+k+'">'+EQUIP_CONDITION[k]+'</option>').join("")+'</select>' +
+      '<button class="btn btn-primary" id="eq-add">'+icon("plus",15)+' Ajouter</button></div>' +
+    '</div>' +
+    '<div class="panel"><h3>Inventaire</h3><div id="eq-list"><p class="empty-note">Chargement…</p></div></div>' +
+    '<div class="panel"><h3>Derniers mouvements</h3><div id="eq-moves"><p class="empty-note">Chargement…</p></div></div>';
+
+  document.getElementById("eq-add").onclick = async () => {
+    const name = document.getElementById("eq-name").value.trim();
+    if (!name) { toast("Indiquez le nom de l'équipement", "error"); return; }
+    const row = {
+      id: "eq-" + Date.now(), name,
+      category: document.getElementById("eq-cat").value,
+      quantity: Math.max(0, Number(document.getElementById("eq-qty").value) || 0),
+      condition: document.getElementById("eq-cond").value,
+      location: document.getElementById("eq-loc").value.trim(),
+    };
+    const ok = await run(db.insertEquipment(row), "Équipement non ajouté");
+    if (!ok) return;
+    toast("Équipement ajouté", "success");
+    renderEquipmentTab(main);
+  };
+
+  let data;
+  try { data = await db.loadEquipment(); }
+  catch (e) {
+    const msg = /does not exist|relation|schema cache/i.test(e.message || "") ? "Lancez d’abord le script supabase/06_equipements.sql dans Supabase." : e.message;
+    document.getElementById("eq-list").innerHTML = '<p class="empty-note">Inventaire indisponible : '+esc(msg)+'</p>';
+    document.getElementById("eq-moves").innerHTML = "";
+    return;
+  }
+  const listEl = document.getElementById("eq-list"), movesEl = document.getElementById("eq-moves");
+  if (!listEl) return;
+  const { items, moves } = data;
+
+  if (!items.length) listEl.innerHTML = '<p class="empty-note">Aucun équipement enregistré.</p>';
+  else listEl.innerHTML =
+    '<table class="staff-table eq-table"><thead><tr><th>Équipement</th><th>Catégorie</th><th>Total</th><th>Sortis</th><th>Disponibles</th><th>État</th><th></th></tr></thead><tbody>' +
+    items.map(it => {
+      const st = equipStock(it, moves);
+      return '<tr data-id="'+it.id+'">' +
+        '<td><b>'+esc(it.name)+'</b>'+(it.location ? '<div class="eq-sub">'+esc(it.location)+'</div>' : '')+'</td>' +
+        '<td>'+esc(EQUIP_CATEGORIES[it.category] || it.category)+'</td>' +
+        '<td><input type="number" min="0" class="eq-total" value="'+it.quantity+'"/></td>' +
+        '<td>'+st.out+'</td>' +
+        '<td><span class="st-badge'+(st.available > 0 ? ' on' : '')+'">'+st.available+'</span></td>' +
+        '<td><select class="eq-cond">'+Object.keys(EQUIP_CONDITION).map(k => '<option value="'+k+'"'+(k === it.condition ? ' selected' : '')+'>'+EQUIP_CONDITION[k]+'</option>').join("")+'</select></td>' +
+        '<td class="eq-actions"><button class="btn btn-subtle btn-sm eq-out">Sortie</button><button class="btn btn-subtle btn-sm eq-in">Retour</button><button class="icon-btn danger eq-del" title="Supprimer">'+icon("trash",15)+'</button></td>' +
+        '</tr><tr class="eq-form-row" data-for="'+it.id+'" style="display:none"><td colspan="7"><div class="field-row" style="margin:0">' +
+          '<input type="number" min="1" class="eq-mq" placeholder="Quantité" style="flex:0 0 110px"/>' +
+          '<input type="text" class="eq-who" placeholder="À qui / pour quel match"/>' +
+          '<input type="text" class="eq-note" placeholder="Note (facultatif)"/>' +
+          '<button class="btn btn-primary btn-sm eq-save">Enregistrer</button></div></td></tr>';
+    }).join("") + '</tbody></table>';
+
+  listEl.querySelectorAll("tr[data-id]").forEach(tr => {
+    const it = items.find(x => x.id === tr.dataset.id);
+    const st = equipStock(it, moves);
+    const formRow = listEl.querySelector('tr[data-for="'+it.id+'"]');
+    let kind = null;
+    const openForm = (k) => {
+      kind = k; formRow.style.display = "";
+      formRow.querySelector(".eq-save").textContent = k === "sortie" ? "Enregistrer la sortie" : "Enregistrer le retour";
+      formRow.querySelector(".eq-mq").focus();
+    };
+    tr.querySelector(".eq-out").onclick = () => openForm("sortie");
+    tr.querySelector(".eq-in").onclick = () => openForm("retour");
+    formRow.querySelector(".eq-save").onclick = async () => {
+      const q = Number(formRow.querySelector(".eq-mq").value) || 0;
+      if (q <= 0) { toast("Indiquez une quantité", "error"); return; }
+      if (kind === "sortie" && q > st.available) { toast("Seulement " + st.available + " disponible(s)", "error"); return; }
+      if (kind === "retour" && q > st.out) { toast("Seulement " + st.out + " sorti(s)", "error"); return; }
+      const ok = await run(db.insertMove({
+        id: "mv-" + Date.now(), equipment_id: it.id, kind, quantity: q,
+        who: formRow.querySelector(".eq-who").value.trim(), notes: formRow.querySelector(".eq-note").value.trim(),
+      }), "Mouvement non enregistré");
+      if (!ok) return;
+      toast(kind === "sortie" ? "Sortie enregistrée" : "Retour enregistré", "success");
+      renderEquipmentTab(main);
+    };
+    tr.querySelector(".eq-total").onchange = async (e) => {
+      const ok = await run(db.updateEquipment(it.id, { quantity: Math.max(0, Number(e.target.value) || 0) }), "Quantité non modifiée");
+      if (ok) renderEquipmentTab(main);
+    };
+    tr.querySelector(".eq-cond").onchange = async (e) => {
+      await run(db.updateEquipment(it.id, { condition: e.target.value }), "État non modifié");
+    };
+    tr.querySelector(".eq-del").onclick = async () => {
+      if (!confirm("Supprimer " + it.name + " et son historique ?")) return;
+      const ok = await run(db.deleteEquipment(it.id), "Équipement non supprimé");
+      if (ok) renderEquipmentTab(main);
+    };
+  });
+
+  const nameOf = id => { const it = items.find(x => x.id === id); return it ? it.name : "?"; };
+  movesEl.innerHTML = moves.length
+    ? '<table class="staff-table"><thead><tr><th>Date</th><th>Mouvement</th><th>Équipement</th><th>Qté</th><th>À qui / match</th><th>Note</th></tr></thead><tbody>' +
+      moves.slice(0, 25).map(m => '<tr><td>'+new Date(m.moved_at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })+'</td>' +
+        '<td><span class="st-badge'+(m.kind === "retour" ? ' on' : '')+'">'+(m.kind === "sortie" ? "Sortie" : "Retour")+'</span></td>' +
+        '<td>'+esc(nameOf(m.equipment_id))+'</td><td>'+m.quantity+'</td><td>'+esc(m.who || "—")+'</td><td>'+esc(m.notes || "")+'</td></tr>').join("") +
+      '</tbody></table>'
+    : '<p class="empty-note">Aucun mouvement pour le moment.</p>';
+}
+
 /* ---------------- ESPACE CADRES : TABLEAU DE BORD ---------------- */
 const TAB_HELP = {
   "bracket":       "Saisir les scores et suivre le tableau final.",
@@ -1904,13 +2041,13 @@ const TAB_HELP = {
   "sliders-admin": "Photos et messages du slider de l'accueil.",
   "settings":      "Logo, adresse, réseaux sociaux, noms d'édition.",
   "calendar-admin":"Dates, heures et terrains des matchs.",
+  "equipment":     "Inventaire, sorties et retours du matériel.",
   "staff":         "Comptes des cadres et leurs postes.",
 };
 /* Outils prévus dans les prochaines étapes, par poste. */
 const COMING_SOON = {
   coordination:    ["Messages du formulaire de contact", "Annonces internes aux cadres"],
   drh:             ["Page publique « Notre équipe »"],
-  dir_logistique:  ["Équipements : inventaire, sorties et retours"],
   dir_partenariat: ["Page Partenaires et suivi des contrats"],
   ambassadrice:    ["Actualités du site", "Réseaux sociaux"],
   comptable:       ["Recettes, dépenses, frais d'inscription, sponsors"],
@@ -2131,6 +2268,7 @@ function renderAll() {
   else if (state.tab === "teams") renderTeamsTab(content);
   else if (state.tab === "calendar") renderCalendarTab(content);
   else if (state.tab === "calendar-admin" && canTab("calendar-admin")) renderCalendarAdminTab(content);
+  else if (state.tab === "equipment" && canTab("equipment")) renderEquipmentTab(content);
   else if (state.tab === "scorers") renderScorersTab(content);
   else if (state.tab === "assists") renderAssistsTab(content);
   else if (state.tab === "dashboard" && canTab("dashboard")) renderDashboardTab(content);
