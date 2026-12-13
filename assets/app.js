@@ -158,6 +158,8 @@ const STAFF_TABS = [
   ["partners-admin","Partenaires",     () => can("dir_partenariat", "comptable", "coordination")],
   ["news-admin",    "Actualités",      () => can("ambassadrice", "coordination")],
   ["finance",       "Finances",        () => can("comptable", "coordination")],
+  ["messages",      "Messages",        () => isStaff()],
+  ["announcements", "Annonces",        () => can("coordination")],
   ["settings",      "Settings",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
@@ -380,6 +382,14 @@ const db = {
   deleteFinance(id) { return sb.from("finance_entries").delete().eq("id", id); },
   insertFinanceCategory(row) { return sb.from("finance_categories").insert(row); },
   deleteFinanceCategory(id) { return sb.from("finance_categories").delete().eq("id", id); },
+
+  /* --- messages et annonces --- */
+  listMessages() { return sb.from("contact_messages").select("*").order("created_at", { ascending: false }).limit(2000); },
+  updateMessage(id, patch) { return sb.from("contact_messages").update(Object.assign({ updated_at: new Date().toISOString() }, patch)).eq("id", id); },
+  deleteMessage(id) { return sb.from("contact_messages").delete().eq("id", id); },
+  listAnnouncements() { return sb.from("announcements").select("*").order("pinned", { ascending: false }).order("created_at", { ascending: false }); },
+  insertAnnouncement(row) { return sb.from("announcements").insert(row); },
+  deleteAnnouncement(id) { return sb.from("announcements").delete().eq("id", id); },
 
   /* --- actualités --- */
   listNewsAdmin() { return sb.from("news").select("*").order("published_at", { ascending: false }); },
@@ -688,7 +698,7 @@ function renderHeader() {
 
   const tabsEl = document.getElementById("tabs");
   tabsEl.innerHTML = "";
-  const pub = [["home","Home"],["news","News"],["calendar","Calendar"],["teams","Teams"],["scorers","Top Scorers"],["assists","Top Assists"],["partners","Partners"]];
+  const pub = [["home","Home"],["news","News"],["calendar","Calendar"],["teams","Teams"],["scorers","Top Scorers"],["assists","Top Assists"],["partners","Partners"],["contact","Contact"]];
   const adm = STAFF_TABS.filter(t => t[2]()).map(t => [t[0], t[1]]);
   const list = isStaff() ? adm.concat(pub) : pub;
   list.forEach(([key,label]) => {
@@ -2979,6 +2989,192 @@ async function renderFinanceTab(main) {
   });
 }
 
+/* ---------------- CONTACT ET COORDINATION ----------------
+   contact_messages : formulaire public, traité par la Coordination qui peut
+   transmettre un message à un poste. announcements : annonces internes. */
+const CONTACT_SUBJECTS = { general: "Question générale", inscription: "Inscrire une équipe", partenariat: "Devenir partenaire", presse: "Presse et médias", benevolat: "Bénévolat", autre: "Autre" };
+const MSG_STATUS = { nouveau: "Nouveau", en_cours: "En cours", traite: "Traité", archive: "Archivé" };
+let msgView = { status: "actifs", subject: "", q: "", open: null, limit: 50 };
+
+/* Formulaire public. */
+function renderContactTab(main) {
+  const socials = SOCIALS.filter(([k]) => state.footer.social[k]);
+  main.innerHTML =
+    '<div class="section-title"><span class="dot">'+icon("mapPin",16)+'</span>Contact</div>' +
+    '<div class="contact-wrap">' +
+      '<div class="panel"><h3>Écrire à la NSA</h3>' +
+        '<form id="ct-form">' +
+          '<div class="field-row"><input type="text" id="ct-name" placeholder="Nom complet" maxlength="120" required/><input type="email" id="ct-email" placeholder="E-mail" maxlength="200" required/></div>' +
+          '<div class="field-row"><input type="text" id="ct-phone" placeholder="Téléphone (facultatif)" maxlength="40"/>' +
+            '<select id="ct-subject">'+Object.keys(CONTACT_SUBJECTS).map(k => '<option value="'+k+'">'+CONTACT_SUBJECTS[k]+'</option>').join("")+'</select></div>' +
+          '<textarea id="ct-message" rows="7" maxlength="5000" placeholder="Votre message" required></textarea>' +
+          '<input type="text" id="ct-website" tabindex="-1" autocomplete="off" class="ct-hp" aria-hidden="true"/>' +
+          '<button type="submit" class="btn btn-primary" id="ct-send" style="margin-top:12px">Envoyer le message</button>' +
+        '</form><div id="ct-done" style="display:none"><h3>Merci, votre message est bien envoyé.</h3><p class="desc">L’équipe de la NSA vous répondra par e-mail.</p></div>' +
+      '</div>' +
+      '<div class="panel"><h3>Nous trouver</h3>' +
+        (state.footer.address ? '<p class="contact-line">'+icon("mapPin",15)+' '+esc(state.footer.address)+'</p>' : '') +
+        (socials.length ? '<div class="social-row" style="justify-content:flex-start;margin-top:14px">'+socials.map(([k]) => '<a class="social-circle" href="'+esc(state.footer.social[k])+'" target="_blank" rel="noopener noreferrer">'+icon(k,17)+'</a>').join("")+'</div>' : '') +
+      '</div>' +
+    '</div>';
+  document.getElementById("ct-form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (document.getElementById("ct-website").value) return;  /* piège à robots */
+    const row = {
+      name: document.getElementById("ct-name").value.trim(), email: document.getElementById("ct-email").value.trim(),
+      phone: document.getElementById("ct-phone").value.trim(), subject: document.getElementById("ct-subject").value,
+      message: document.getElementById("ct-message").value.trim(),
+    };
+    if (row.message.length < 5) { toast("Votre message est trop court", "error"); return; }
+    const btn = document.getElementById("ct-send"); btn.disabled = true; btn.textContent = "Envoi…";
+    const { error } = await sb.from("contact_messages").insert(row);
+    btn.disabled = false; btn.textContent = "Envoyer le message";
+    if (error) { toast("Envoi impossible pour le moment. Réessayez plus tard.", "error"); console.error(error); return; }
+    document.getElementById("ct-form").style.display = "none";
+    document.getElementById("ct-done").style.display = "";
+  };
+}
+
+/* Messages reçus (Coordination : tous ; autres postes : ceux qui leur sont transmis). */
+async function renderMessagesTab(main) {
+  const coord = can("coordination");
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("mapPin",16)+'</span>Messages</div><div id="msg-root"><p class="empty-note">Chargement…</p></div>';
+  const { data, error } = await db.listMessages();
+  const root = document.getElementById("msg-root");
+  if (!root) return;
+  if (error) {
+    const msg = /does not exist|relation|schema cache/i.test(error.message || "") ? "Lancez d’abord le script supabase/11_coordination.sql dans Supabase." : error.message;
+    root.innerHTML = '<div class="panel"><p class="empty-note" style="margin:0">Messages indisponibles : '+esc(msg)+'</p></div>'; return;
+  }
+  const q = msgView.q.trim().toLowerCase();
+  const list = data.filter(m => (msgView.status === "actifs" ? (m.status === "nouveau" || m.status === "en_cours") : (!msgView.status || m.status === msgView.status)) &&
+    (!msgView.subject || m.subject === msgView.subject) && (!q || [m.name, m.email, m.phone, m.message].join(" ").toLowerCase().includes(q)));
+  const shown = list.slice(0, msgView.limit);
+  const count = s2 => data.filter(m => m.status === s2).length;
+  root.innerHTML =
+    '<div class="dash-stats">' +
+      '<div class="dash-stat'+(count("nouveau") ? ' alert' : '')+'"><b>'+count("nouveau")+'</b><span>nouveaux</span></div>' +
+      '<div class="dash-stat"><b>'+count("en_cours")+'</b><span>en cours</span></div>' +
+      '<div class="dash-stat"><b>'+count("traite")+'</b><span>traités</span></div>' +
+    '</div>' +
+    (!coord ? '<div class="panel"><p class="desc" style="margin:0">Vous voyez les messages que la Coordination a transmis à votre poste.</p></div>' : '') +
+    '<div class="panel"><div class="field-row"><input type="text" id="msg-q" placeholder="Rechercher : nom, e-mail, texte…" value="'+esc(msgView.q)+'" style="flex:2 1 260px"/>' +
+      '<select id="msg-status">'+[["actifs","À traiter (nouveaux et en cours)"],["","Tous"]].concat(Object.keys(MSG_STATUS).map(k => [k, MSG_STATUS[k]])).map(o => '<option value="'+o[0]+'"'+(o[0] === msgView.status ? " selected" : "")+'>'+o[1]+'</option>').join("")+'</select>' +
+      '<select id="msg-subject"><option value="">Tous les sujets</option>'+Object.keys(CONTACT_SUBJECTS).map(k => '<option value="'+k+'"'+(k === msgView.subject ? " selected" : "")+'>'+CONTACT_SUBJECTS[k]+'</option>').join("")+'</select></div>' +
+    (shown.length ? shown.map(m => {
+      const open = msgView.open === m.id;
+      const badge = { nouveau: "", en_cours: " warn", traite: " on", archive: "" }[m.status];
+      return '<div class="pt-row'+(open ? ' open' : '')+'" data-id="'+m.id+'"><div class="pt-head msg-head">' +
+        '<div class="pt-info"><b>'+esc(m.name)+' <span class="eq-sub" style="display:inline">· '+esc(CONTACT_SUBJECTS[m.subject])+'</span></b>' +
+        '<span>'+new Date(m.created_at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })+(m.assigned_poste ? ' · transmis à '+esc(posteLabel(m.assigned_poste)) : '')+'</span>' +
+        (open ? '' : '<span class="msg-preview">'+esc(m.message.slice(0, 140))+(m.message.length > 140 ? '…' : '')+'</span>') + '</div>' +
+        '<span class="st-badge'+badge+'">'+MSG_STATUS[m.status]+'</span></div>' +
+        (open ? '<div class="pt-body">' +
+          '<p class="msg-text">'+esc(m.message).replace(/\n/g, "<br/>")+'</p>' +
+          '<p class="desc">'+esc(m.email)+(m.phone ? ' · '+esc(m.phone) : '')+'</p>' +
+          '<div class="field-row"><a class="btn btn-primary btn-sm" href="mailto:'+encodeURIComponent(m.email)+'?subject='+encodeURIComponent("NSA – " + CONTACT_SUBJECTS[m.subject])+'">Répondre par e-mail</a>' +
+            '<select class="m-status" style="flex:0 0 160px">'+Object.keys(MSG_STATUS).map(k => '<option value="'+k+'"'+(k === m.status ? " selected" : "")+'>'+MSG_STATUS[k]+'</option>').join("")+'</select>' +
+            (coord ? '<select class="m-assign"><option value="">Garder à la Coordination</option>'+Object.keys(POSTES).filter(k => k !== "coordination").map(k => '<option value="'+k+'"'+(k === m.assigned_poste ? " selected" : "")+'>Transmettre : '+esc(POSTES[k])+'</option>').join("")+'</select>' : '') +
+          '</div>' +
+          '<div class="field-row" style="margin:0"><input type="text" class="m-note" value="'+esc(m.internal_note)+'" placeholder="Note interne (visible par les cadres)" style="flex:3 1 300px"/>' +
+            '<button class="btn btn-subtle btn-sm m-save">Enregistrer</button>' +
+            (coord ? '<button class="icon-btn danger m-del" title="Supprimer">'+icon("trash",15)+'</button>' : '') + '</div>' +
+          (m.handled_by ? '<p class="desc" style="margin:8px 0 0">Dernière action : '+esc(m.handled_by)+'</p>' : '') +
+        '</div>' : '') + '</div>';
+    }).join("") + (shown.length < list.length ? '<div class="eq-more"><button class="btn btn-subtle btn-sm" id="msg-more">Afficher 50 de plus</button></div>' : '')
+    : '<p class="empty-note">Aucun message.</p>') + '</div>';
+
+  const rerender = () => renderMessagesTab(main);
+  let tq = null;
+  document.getElementById("msg-q").oninput = (e) => { clearTimeout(tq); tq = setTimeout(() => { msgView.q = e.target.value; rerender().then(() => { const s = document.getElementById("msg-q"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }); }, 350); };
+  document.getElementById("msg-status").onchange = (e) => { msgView.status = e.target.value; rerender(); };
+  document.getElementById("msg-subject").onchange = (e) => { msgView.subject = e.target.value; rerender(); };
+  const more = document.getElementById("msg-more"); if (more) more.onclick = () => { msgView.limit += 50; rerender(); };
+  root.querySelectorAll(".pt-row").forEach(r => {
+    const m = data.find(x => x.id === r.dataset.id);
+    r.querySelector(".pt-head").onclick = async () => {
+      msgView.open = msgView.open === m.id ? null : m.id;
+      if (msgView.open && m.status === "nouveau") await run(db.updateMessage(m.id, { status: "en_cours", handled_by: handledStamp("ouvert") }), "Statut non modifié");
+      rerender();
+    };
+    if (msgView.open !== m.id) return;
+    r.querySelector(".m-save").onclick = async () => {
+      const patch = { status: r.querySelector(".m-status").value, internal_note: r.querySelector(".m-note").value.trim(), handled_by: handledStamp("modifié") };
+      const assign = r.querySelector(".m-assign");
+      if (assign) patch.assigned_poste = assign.value || null;
+      const ok = await run(db.updateMessage(m.id, patch), "Message non enregistré");
+      if (ok) { toast(patch.assigned_poste && patch.assigned_poste !== m.assigned_poste ? "Message transmis à : " + posteLabel(patch.assigned_poste) : "Message enregistré", "success"); rerender(); }
+    };
+    const del = r.querySelector(".m-del");
+    if (del) del.onclick = async () => {
+      if (!confirm("Supprimer définitivement ce message ?")) return;
+      const ok = await run(db.deleteMessage(m.id), "Message non supprimé");
+      if (ok) { msgView.open = null; rerender(); }
+    };
+  });
+}
+function handledStamp(action) {
+  return (state.staff.fullName || posteLabel(state.staff.poste)) + " (" + posteLabel(state.staff.poste) + "), " + action + " le " + new Date().toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+/* Annonces internes : la Coordination écrit, chaque cadre les voit sur son tableau de bord. */
+async function renderAnnouncementsTab(main) {
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Annonces aux cadres</div><div id="ann-root"><p class="empty-note">Chargement…</p></div>';
+  const { data, error } = await db.listAnnouncements();
+  const root = document.getElementById("ann-root");
+  if (!root) return;
+  if (error) { root.innerHTML = '<div class="panel"><p class="empty-note" style="margin:0">Annonces indisponibles : '+esc(/does not exist|relation|schema cache/i.test(error.message || "") ? "lancez d’abord le script supabase/11_coordination.sql." : error.message)+'</p></div>'; return; }
+  root.innerHTML =
+    '<div class="panel"><h3>Nouvelle annonce</h3>' +
+      '<div class="field-row"><input type="text" id="an-title" placeholder="Titre (ex. Réunion des cadres vendredi 10h)" style="flex:1"/></div>' +
+      '<textarea id="an-body" rows="4" placeholder="Détails"></textarea>' +
+      '<p class="desc" style="margin:12px 0 6px">Destinataires : ne rien cocher = tous les cadres.</p>' +
+      '<div class="an-aud">'+Object.keys(POSTES).map(k => '<label class="pt-check"><input type="checkbox" value="'+k+'"/> '+esc(POSTES[k])+'</label>').join("")+'</div>' +
+      '<div class="field-row" style="margin:12px 0 0;align-items:center"><label class="pt-check"><input type="checkbox" id="an-pin"/> Épingler en haut</label>' +
+        '<label class="pt-check">Visible jusqu’au <input type="date" id="an-exp"/></label>' +
+        '<button class="btn btn-primary" id="an-add" style="margin-left:auto">'+icon("plus",15)+' Publier l’annonce</button></div>' +
+    '</div>' +
+    '<div class="panel"><h3>Annonces ('+data.length+')</h3>' +
+      (data.length ? data.map(a => '<div class="manage-row" data-id="'+a.id+'"><div class="left" style="flex-direction:column;align-items:flex-start;gap:2px"><b>'+(a.pinned ? '★ ' : '')+esc(a.title)+'</b>' +
+        '<span class="eq-sub">'+new Date(a.created_at).toLocaleDateString("fr-FR")+(a.author_name ? ' · '+esc(a.author_name) : '')+' · '+(a.audience.length ? a.audience.map(posteLabel).map(esc).join(", ") : 'Tous les cadres')+(a.expires_at ? ' · jusqu’au '+fmtShortDate(a.expires_at) : '')+'</span></div>' +
+        '<button class="icon-btn danger an-del" title="Supprimer">'+icon("trash",15)+'</button></div>').join("") : '<p class="empty-note">Aucune annonce.</p>') +
+    '</div>';
+  document.getElementById("an-add").onclick = async () => {
+    const title = document.getElementById("an-title").value.trim();
+    if (!title) { toast("Indiquez un titre", "error"); return; }
+    const row = {
+      id: "an-" + Date.now(), title, body: document.getElementById("an-body").value.trim(),
+      audience: Array.from(root.querySelectorAll(".an-aud input:checked")).map(i => i.value),
+      pinned: document.getElementById("an-pin").checked, expires_at: document.getElementById("an-exp").value || null,
+      author_name: state.staff.fullName || posteLabel(state.staff.poste),
+    };
+    const ok = await run(db.insertAnnouncement(row), "Annonce non publiée");
+    if (ok) { toast("Annonce publiée", "success"); renderAnnouncementsTab(main); }
+  };
+  root.querySelectorAll(".an-del").forEach(b => b.onclick = async () => {
+    if (!confirm("Supprimer cette annonce ?")) return;
+    const ok = await run(db.deleteAnnouncement(b.closest("[data-id]").dataset.id), "Annonce non supprimée");
+    if (ok) renderAnnouncementsTab(main);
+  });
+}
+
+/* Bloc « Annonces » et messages en attente, sur le tableau de bord de chaque cadre. */
+async function fillDashboardInbox() {
+  const box = document.getElementById("dash-inbox");
+  if (!box) return;
+  const [ann, msgs] = await Promise.all([db.listAnnouncements(), db.listMessages()]);
+  if (!document.getElementById("dash-inbox")) return;
+  const today = new Date().toISOString().slice(0, 10);
+  const anns = ann.error ? [] : ann.data.filter(a => !a.expires_at || a.expires_at >= today).slice(0, 6);
+  const pending = msgs.error ? [] : msgs.data.filter(m => m.status === "nouveau" || m.status === "en_cours");
+  box.innerHTML =
+    (pending.length ? '<button class="dash-card dash-alert" data-tab="messages"><b>'+pending.length+' message(s) à traiter</b><span>'+(can("coordination") ? 'Formulaire de contact du site' : 'Transmis à votre poste par la Coordination')+'</span></button>' : '') +
+    (anns.length ? '<h3 class="dash-sub">Annonces</h3><div class="panel dash-ann">' + anns.map(a =>
+      '<div class="dash-ann-item"><b>'+(a.pinned ? '★ ' : '')+esc(a.title)+'</b>'+(a.body ? '<p>'+esc(a.body).replace(/\n/g, "<br/>")+'</p>' : '')+'<span class="eq-sub">'+new Date(a.created_at).toLocaleDateString("fr-FR")+(a.author_name ? ' · '+esc(a.author_name) : '')+'</span></div>').join("") + '</div>' : '');
+  const btn = box.querySelector(".dash-alert");
+  if (btn) btn.onclick = () => { state.tab = "messages"; renderAll(); };
+}
+
 /* ---------------- ESPACE CADRES : TABLEAU DE BORD ---------------- */
 const TAB_HELP = {
   "bracket":       "Saisir les scores et suivre le tableau final.",
@@ -2990,11 +3186,12 @@ const TAB_HELP = {
   "partners-admin":"Partenaires, contacts et contrats.",
   "news-admin":    "Articles du site et réseaux sociaux.",
   "finance":       "Recettes, dépenses, inscriptions et solde.",
+  "messages":      "Formulaire de contact : lire, transmettre, traiter.",
+  "announcements": "Annonces internes aux cadres.",
   "staff":         "Comptes des cadres et leurs postes.",
 };
 /* Outils prévus dans les prochaines étapes, par poste. */
 const COMING_SOON = {
-  coordination:    ["Messages du formulaire de contact", "Annonces internes aux cadres"],
   drh:             ["Page publique « Notre équipe »"],
 };
 function renderDashboardTab(main) {
@@ -3015,6 +3212,7 @@ function renderDashboardTab(main) {
     '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Tableau de bord</div>' +
     '<div class="panel dash-hello"><h3>Bonjour'+(st.fullName ? ' '+esc(st.fullName) : '')+'</h3>' +
       '<p class="desc">Poste : <b>'+esc(posteLabel(st.poste))+'</b>'+(adminEmail ? ' · '+esc(adminEmail) : '')+'</p></div>' +
+    '<div id="dash-inbox"></div>' +
     '<div class="dash-stats">' +
       '<div class="dash-stat"><b>'+teams+'</b><span>équipes</span></div>' +
       '<div class="dash-stat"><b>'+players+'</b><span>joueurs</span></div>' +
@@ -3030,6 +3228,7 @@ function renderDashboardTab(main) {
   main.querySelectorAll(".dash-card").forEach(b => {
     b.onclick = () => { state.tab = b.dataset.tab; renderAll(); };
   });
+  fillDashboardInbox();
 }
 
 /* ---------------- ESPACE CADRES : GESTION DES CADRES ---------------- */
@@ -3219,6 +3418,9 @@ function renderAll() {
   else if (state.tab === "news") renderNewsTab(content);
   else if (state.tab === "news-admin" && canTab("news-admin")) renderNewsAdminTab(content);
   else if (state.tab === "finance" && canTab("finance")) renderFinanceTab(content);
+  else if (state.tab === "messages" && canTab("messages")) renderMessagesTab(content);
+  else if (state.tab === "announcements" && canTab("announcements")) renderAnnouncementsTab(content);
+  else if (state.tab === "contact") renderContactTab(content);
   else if (state.tab === "scorers") renderScorersTab(content);
   else if (state.tab === "assists") renderAssistsTab(content);
   else if (state.tab === "dashboard" && canTab("dashboard")) renderDashboardTab(content);
