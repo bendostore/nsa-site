@@ -63,7 +63,7 @@ const state = {
   ballIcon: null,
   orgLogo: null,
   editions: { HIGH_SCHOOL: "2026 Championship", UNIVERSITY: "2026 Championship" },
-  footer: { address: "", social: { instagram: "", tiktok: "", youtube: "" } },
+  footer: { address: "", social: {} },
   managePlayersTeamId: null,
   partners: [],          /* partenaires affichés sur le site */
   saving: false,
@@ -156,6 +156,7 @@ const STAFF_TABS = [
   ["calendar-admin","Calendrier",      () => can("dir_sport")],
   ["equipment",     "Équipements",     () => can("dir_logistique", "coordination", "chef_sport")],
   ["partners-admin","Partenaires",     () => can("dir_partenariat", "comptable", "coordination")],
+  ["news-admin",    "Actualités",      () => can("ambassadrice", "coordination")],
   ["settings",      "Settings",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
@@ -253,9 +254,7 @@ const db = {
     state.editions.HIGH_SCHOOL = S.edition_HIGH_SCHOOL || "2026 Championship";
     state.editions.UNIVERSITY = S.edition_UNIVERSITY || "2026 Championship";
     state.footer.address = S.footer_address || "";
-    state.footer.social.instagram = S.social_instagram || "";
-    state.footer.social.tiktok = S.social_tiktok || "";
-    state.footer.social.youtube = S.social_youtube || "";
+    SOCIALS.forEach(([k]) => { state.footer.social[k] = S["social_" + k] || ""; });
     state.data.HIGH_SCHOOL.trophyLogo = S.trophy_HIGH_SCHOOL || null;
     state.data.UNIVERSITY.trophyLogo = S.trophy_UNIVERSITY || null;
   },
@@ -357,6 +356,12 @@ const db = {
   insertContract(row) { return sb.from("partner_contracts").insert(row); },
   updateContract(id, patch) { return sb.from("partner_contracts").update(patch).eq("id", id); },
   deleteContract(id) { return sb.from("partner_contracts").delete().eq("id", id); },
+
+  /* --- actualités --- */
+  listNewsAdmin() { return sb.from("news").select("*").order("published_at", { ascending: false }); },
+  insertNews(row) { return sb.from("news").insert(row); },
+  updateNews(id, patch) { return sb.from("news").update(patch).eq("id", id); },
+  deleteNews(id) { return sb.from("news").delete().eq("id", id); },
 
   validateTie(id) { return sb.from("ties").update({ validated: true }).eq("id", id); },
 
@@ -513,6 +518,10 @@ const ICONS = {
   instagram: '<rect x="2" y="2" width="20" height="20" rx="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37Z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/>',
   youtube: '<path d="M22.54 6.42a2.78 2.78 0 0 0-1.94-2C18.88 4 12 4 12 4s-6.88 0-8.6.46a2.78 2.78 0 0 0-1.94 2A29 29 0 0 0 1 11.75a29 29 0 0 0 .46 5.33A2.78 2.78 0 0 0 3.4 19c1.72.46 8.6.46 8.6.46s6.88 0 8.6-.46a2.78 2.78 0 0 0 1.94-2 29 29 0 0 0 .46-5.25 29 29 0 0 0-.46-5.33Z"/><polygon points="9.75 15.02 15.5 11.75 9.75 8.48 9.75 15.02"/>',
   tiktok: '<path d="M9 12a4 4 0 1 0 4 4V4a5 5 0 0 0 5 5"/>',
+  facebook: '<path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"/>',
+  x: '<path d="M4 4l16 16"/><path d="M20 4 4 20"/>',
+  linkedin: '<path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z"/><rect x="2" y="9" width="4" height="12"/><circle cx="4" cy="4" r="2"/>',
+  whatsapp: '<path d="M3 21l1.65-3.8a9 9 0 1 1 3.4 2.9L3 21"/><path d="M9 10a.5.5 0 0 0 1 0V9a.5.5 0 0 0-1 0v1a5 5 0 0 0 5 5h1a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1"/>',
   mapPin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
   crown: '<path d="m2 20 2-10 5 4 3-7 3 7 5-4 2 10Z"/><path d="M2 20h20"/>',
 };
@@ -655,7 +664,7 @@ function renderHeader() {
 
   const tabsEl = document.getElementById("tabs");
   tabsEl.innerHTML = "";
-  const pub = [["home","Home"],["calendar","Calendar"],["teams","Teams"],["scorers","Top Scorers"],["assists","Top Assists"],["partners","Partners"]];
+  const pub = [["home","Home"],["news","News"],["calendar","Calendar"],["teams","Teams"],["scorers","Top Scorers"],["assists","Top Assists"],["partners","Partners"]];
   const adm = STAFF_TABS.filter(t => t[2]()).map(t => [t[0], t[1]]);
   const list = isStaff() ? adm.concat(pub) : pub;
   list.forEach(([key,label]) => {
@@ -715,11 +724,7 @@ function renderSiteFooter() {
   if (isStaff()) { el.style.display = "none"; return; }
   el.style.display = "block";
   const socials = state.footer.social;
-  const socialIcons = [
-    ["instagram", socials.instagram],
-    ["tiktok", socials.tiktok],
-    ["youtube", socials.youtube],
-  ].filter(([,url]) => url);
+  const socialIcons = SOCIALS.map(([k]) => [k, socials[k]]).filter(([,url]) => url);
   el.innerHTML =
     '<div class="address">'+icon("mapPin",14)+' '+esc(state.footer.address)+'</div>' +
     (socialIcons.length ? '<div class="social-row">'+socialIcons.map(([name,url]) =>
@@ -1696,6 +1701,20 @@ function renderSlidersTab(main) {
 }
 
 /* ---------------- RENDU : RÉGLAGES (admin) ---------------- */
+/* Réseaux sociaux du pied de page (clés « social_… » dans les réglages). */
+const SOCIALS = [["facebook","Facebook"],["instagram","Instagram"],["tiktok","TikTok"],["youtube","YouTube"],["x","X (Twitter)"],["linkedin","LinkedIn"],["whatsapp","WhatsApp (lien wa.me)"]];
+function bindSocialFields() {
+  SOCIALS.forEach(([name]) => {
+    const saveBtn = document.getElementById("save-social-"+name);
+    if (saveBtn) saveBtn.onclick = async () => {
+      const value = document.getElementById("social-input-"+name).value.trim();
+      const ok = await run(db.setSetting("social_"+name, value), "Lien non enregistré");
+      if (!ok) return;
+      state.footer.social[name] = value;
+      toast("Lien enregistré", "success");
+    };
+  });
+}
 function socialFieldHtml(key, label, value) {
   return '<div class="field-row" style="align-items:center">' +
     '<div class="social-circle" style="flex-shrink:0">'+icon(key,17)+'</div>' +
@@ -1744,9 +1763,7 @@ function renderSettingsTab(main) {
     '<div class="panel">' +
     '<h3>Social media links</h3>' +
     '<p class="desc">Paste the URL of each official page. Icons only appear on the public footer once a URL is set. Shared across both competitions.</p>' +
-    socialFieldHtml("instagram","Instagram",state.footer.social.instagram) +
-    socialFieldHtml("tiktok","TikTok",state.footer.social.tiktok) +
-    socialFieldHtml("youtube","YouTube",state.footer.social.youtube) +
+    SOCIALS.map(sn => socialFieldHtml(sn[0], sn[1], state.footer.social[sn[0]] || "")).join("") +
     '</div>' +
 
     '<div class="panel">' +
@@ -1798,17 +1815,7 @@ function renderSettingsTab(main) {
     toast("Adresse enregistrée", "success");
     renderAll();
   };
-  ["instagram","tiktok","youtube"].forEach(name => {
-    const saveBtn = document.getElementById("save-social-"+name);
-    if (saveBtn) saveBtn.onclick = async () => {
-      const value = document.getElementById("social-input-"+name).value.trim();
-      const ok = await run(db.setSetting("social_"+name, value), "Lien non enregistré");
-      if (!ok) return;
-      state.footer.social[name] = value;
-      toast("Lien enregistré", "success");
-      renderAll();
-    };
-  });
+  bindSocialFields();
   document.getElementById("settings-signout").onclick = async () => {
     await sb.auth.signOut();
     applyStaff(null); state.tab = "home"; renderAll();
@@ -2562,6 +2569,170 @@ function normalizeUrl(u) {
   return /^https?:\/\//i.test(u) ? u : "https://" + u;
 }
 
+/* ---------------- ACTUALITÉS (Ambassadrice) ----------------
+   Texte simple (pas de HTML) : les paragraphes sont séparés par une ligne vide.
+   Un article peut rester en brouillon, être publié tout de suite ou programmé. */
+const NEWS_PAGE = 12;
+let newsPublic = { items: [], done: false, loaded: false, openId: null };
+let newsAdmin = { q: "", status: "", editId: null };
+
+function newsScopeOk(n) { return n.scope === "ALL" || n.scope === state.competition; }
+function newsBodyHtml(text) {
+  return String(text || "").split(/\n\s*\n/).map(par => par.trim()).filter(Boolean)
+    .map(par => '<p>' + esc(par).replace(/\n/g, "<br/>") + '</p>').join("");
+}
+function newsDate(iso) { return new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" }); }
+
+async function loadMorePublicNews() {
+  const from = newsPublic.items.length;
+  const { data, error } = await sb.from("news").select("*")
+    .eq("status", "publie").lte("published_at", new Date().toISOString())
+    .order("pinned", { ascending: false }).order("published_at", { ascending: false })
+    .range(from, from + NEWS_PAGE * 3 - 1);
+  if (error) { console.warn("actualités", error.message); newsPublic.done = true; newsPublic.loaded = true; return; }
+  newsPublic.items = newsPublic.items.concat(data);
+  newsPublic.done = data.length < NEWS_PAGE * 3;
+  newsPublic.loaded = true;
+}
+
+async function renderNewsTab(main) {
+  if (!newsPublic.loaded) { main.innerHTML = '<p class="empty-note">Chargement…</p>'; await loadMorePublicNews(); }
+  if (state.tab !== "news") return;
+  const list = newsPublic.items.filter(newsScopeOk);
+  const open = newsPublic.openId && newsPublic.items.find(n => n.id === newsPublic.openId);
+  if (open) {
+    main.innerHTML =
+      '<button class="back-btn" id="news-back">'+icon("chevLeft",16)+' Toutes les actualités</button>' +
+      '<article class="news-article">' +
+        (open.cover_url ? '<img class="news-cover" src="'+open.cover_url+'" alt=""/>' : '') +
+        '<div class="news-date">'+newsDate(open.published_at)+'</div>' +
+        '<h1>'+esc(open.title)+'</h1>' +
+        (open.summary ? '<p class="news-lead">'+esc(open.summary)+'</p>' : '') +
+        '<div class="news-body">'+newsBodyHtml(open.body)+'</div>' +
+      '</article>';
+    document.getElementById("news-back").onclick = () => { newsPublic.openId = null; renderAll(); };
+    return;
+  }
+  main.innerHTML =
+    '<div class="section-title"><span class="dot">'+icon("image",16)+'</span>News</div>' +
+    (list.length ? '<div class="news-grid">' + list.map(n =>
+      '<button class="news-card'+(n.pinned ? ' pinned' : '')+'" data-id="'+n.id+'">' +
+        (n.cover_url ? '<img src="'+n.cover_url+'" alt=""/>' : '<div class="news-noimg">NSA</div>') +
+        '<div class="news-card-body"><div class="news-date">'+(n.pinned ? 'À la une · ' : '')+newsDate(n.published_at)+'</div>' +
+        '<h3>'+esc(n.title)+'</h3>'+(n.summary ? '<p>'+esc(n.summary)+'</p>' : '')+'</div></button>'
+    ).join("") + '</div>' : '<div class="panel"><p class="empty-note" style="margin:0">Aucune actualité pour le moment.</p></div>') +
+    (!newsPublic.done ? '<div class="eq-more"><button class="btn btn-subtle" id="news-more">Voir plus d’actualités</button></div>' : '');
+  main.querySelectorAll(".news-card").forEach(c => c.onclick = () => { newsPublic.openId = c.dataset.id; renderAll(); window.scrollTo(0, 0); });
+  const more = document.getElementById("news-more");
+  if (more) more.onclick = async () => { more.disabled = true; await loadMorePublicNews(); renderNewsTab(main); };
+}
+
+async function renderNewsAdminTab(main) {
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("image",16)+'</span>Actualités et réseaux</div><div id="na-root"><p class="empty-note">Chargement…</p></div>';
+  const { data, error } = await db.listNewsAdmin();
+  const root = document.getElementById("na-root");
+  if (!root) return;
+  if (error) {
+    const msg = /does not exist|relation|schema cache/i.test(error.message || "") ? "Lancez d’abord le script supabase/09_actualites.sql dans Supabase." : error.message;
+    root.innerHTML = '<div class="panel"><p class="empty-note" style="margin:0">Actualités indisponibles : '+esc(msg)+'</p></div>';
+    return;
+  }
+  const now = new Date().toISOString();
+  const stateOf = n => n.status === "brouillon" ? ["Brouillon", ""] : n.published_at > now ? ["Programmé", " warn"] : ["Publié", " on"];
+  const editing = newsAdmin.editId ? data.find(n => n.id === newsAdmin.editId) : null;
+  const e = editing || { title: "", summary: "", body: "", cover_url: null, scope: "ALL", status: "publie", pinned: false, published_at: null };
+  const localDT = iso => { if (!iso) return ""; const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+  const q = newsAdmin.q.trim().toLowerCase();
+  const list = data.filter(n => (!newsAdmin.status || stateOf(n)[0] === newsAdmin.status) && (!q || (n.title + " " + n.summary + " " + n.body).toLowerCase().includes(q)));
+
+  root.innerHTML =
+    '<div class="dash-stats">' +
+      '<div class="dash-stat"><b>'+data.filter(n => stateOf(n)[0] === "Publié").length+'</b><span>articles publiés</span></div>' +
+      '<div class="dash-stat"><b>'+data.filter(n => stateOf(n)[0] === "Programmé").length+'</b><span>programmés</span></div>' +
+      '<div class="dash-stat"><b>'+data.filter(n => n.status === "brouillon").length+'</b><span>brouillons</span></div>' +
+    '</div>' +
+    '<div class="panel" id="na-editor"><h3>'+(editing ? 'Modifier l’article' : 'Écrire un article')+'</h3>' +
+      '<div class="field-row"><input type="text" id="na-title" placeholder="Titre" value="'+esc(e.title)+'" style="flex:3 1 300px"/>' +
+        '<select id="na-scope">'+Object.keys(PARTNER_SCOPES).map(k => '<option value="'+k+'"'+(k === e.scope ? " selected" : "")+'>'+PARTNER_SCOPES[k]+'</option>').join("")+'</select></div>' +
+      '<div class="field-row"><input type="text" id="na-summary" placeholder="Résumé en une phrase (affiché sur la carte)" value="'+esc(e.summary)+'" style="flex:1"/></div>' +
+      '<textarea id="na-body" rows="9" placeholder="Texte de l’article. Laissez une ligne vide entre deux paragraphes.">'+esc(e.body)+'</textarea>' +
+      '<div class="field-row" style="margin-top:12px;align-items:center">' +
+        '<label class="pt-file">Image de couverture (16:9) <input type="file" id="na-cover" accept="image/*"/></label>' +
+        (e.cover_url ? '<img class="na-thumb" src="'+e.cover_url+'" alt=""/><label class="pt-check"><input type="checkbox" id="na-nocover"/> Retirer l’image</label>' : '') +
+      '</div>' +
+      '<div class="field-row" style="margin:0;align-items:center">' +
+        '<select id="na-status" style="flex:0 0 170px"><option value="publie"'+(e.status === "publie" ? " selected" : "")+'>Publier</option><option value="brouillon"'+(e.status === "brouillon" ? " selected" : "")+'>Brouillon</option></select>' +
+        '<input type="datetime-local" id="na-date" value="'+localDT(e.published_at)+'" title="Date de publication (vide = maintenant)" style="flex:0 0 230px"/>' +
+        '<label class="pt-check"><input type="checkbox" id="na-pinned"'+(e.pinned ? " checked" : "")+'/> Mettre à la une</label>' +
+        '<button class="btn btn-primary" id="na-save" style="margin-left:auto">'+icon("check",15)+' '+(editing ? 'Enregistrer' : 'Enregistrer l’article')+'</button>' +
+        (editing ? '<button class="btn btn-ghost" id="na-cancel">Annuler</button>' : '') +
+      '</div>' +
+      '<p class="desc" style="margin:10px 0 0">Date de publication dans le futur = article programmé : il apparaîtra tout seul à cette date.</p>' +
+    '</div>' +
+    '<div class="panel"><h3>Articles ('+data.length+')</h3>' +
+      '<div class="field-row"><input type="text" id="na-search" placeholder="Rechercher un article…" value="'+esc(newsAdmin.q)+'" style="flex:2 1 300px"/>' +
+        '<select id="na-filter"><option value="">Tous</option>'+["Publié","Programmé","Brouillon"].map(s2 => '<option'+(s2 === newsAdmin.status ? " selected" : "")+'>'+s2+'</option>').join("")+'</select></div>' +
+      (list.length ? '<div class="na-list">' + list.map(n => {
+        const st = stateOf(n);
+        return '<div class="manage-row" data-id="'+n.id+'"><div class="left">' +
+          (n.cover_url ? '<img class="na-thumb" src="'+n.cover_url+'" alt=""/>' : '<div class="na-thumb empty">NSA</div>') +
+          '<div style="min-width:0"><b>'+(n.pinned ? '★ ' : '')+esc(n.title)+'</b><div class="eq-sub">'+newsDate(n.published_at)+' · '+esc(PARTNER_SCOPES[n.scope])+(n.author_name ? ' · '+esc(n.author_name) : '')+'</div></div></div>' +
+          '<div class="eq-actions"><span class="st-badge'+st[1]+'">'+st[0]+'</span><button class="icon-btn na-edit" title="Modifier">'+icon("edit",15)+'</button><button class="icon-btn danger na-del" title="Supprimer">'+icon("trash",15)+'</button></div></div>';
+      }).join("") + '</div>' : '<p class="empty-note">Aucun article.</p>') +
+    '</div>' +
+    '<div class="panel"><h3>Réseaux sociaux</h3><p class="desc">Les icônes apparaissent en bas du site public dès qu’un lien est renseigné.</p>' +
+      SOCIALS.map(sn => socialFieldHtml(sn[0], sn[1], state.footer.social[sn[0]] || "")).join("") + '</div>';
+
+  bindSocialFields();
+  let st2 = null;
+  document.getElementById("na-search").oninput = (ev) => { clearTimeout(st2); st2 = setTimeout(() => { newsAdmin.q = ev.target.value; renderNewsAdminTab(main).then(() => { const s = document.getElementById("na-search"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }); }, 350); };
+  document.getElementById("na-filter").onchange = (ev) => { newsAdmin.status = ev.target.value; renderNewsAdminTab(main); };
+  const cancel = document.getElementById("na-cancel");
+  if (cancel) cancel.onclick = () => { newsAdmin.editId = null; renderNewsAdminTab(main); };
+
+  document.getElementById("na-save").onclick = async () => {
+    const title = document.getElementById("na-title").value.trim();
+    if (!title) { toast("Le titre est obligatoire", "error"); return; }
+    const btn = document.getElementById("na-save"); btn.disabled = true;
+    let cover = e.cover_url || null;
+    const noCover = document.getElementById("na-nocover");
+    if (noCover && noCover.checked) cover = null;
+    const file = document.getElementById("na-cover").files[0];
+    if (file) {
+      let f = file; try { f = await cropImageTo16x9(file); } catch (err) { console.error("crop", err); }
+      const url = await uploadImageOrNull(f, "news");
+      if (url) cover = url;
+    }
+    const dateVal = document.getElementById("na-date").value;
+    const row = {
+      title, summary: document.getElementById("na-summary").value.trim(), body: document.getElementById("na-body").value,
+      cover_url: cover, scope: document.getElementById("na-scope").value, status: document.getElementById("na-status").value,
+      pinned: document.getElementById("na-pinned").checked,
+      published_at: dateVal ? new Date(dateVal).toISOString() : (editing ? editing.published_at : new Date().toISOString()),
+      updated_at: new Date().toISOString(),
+    };
+    const ok = editing
+      ? await run(db.updateNews(editing.id, row), "Article non enregistré")
+      : await run(db.insertNews(Object.assign({ id: "n-" + Date.now(), author_name: state.staff.fullName || "" }, row)), "Article non enregistré");
+    btn.disabled = false;
+    if (!ok) return;
+    toast(row.status === "brouillon" ? "Brouillon enregistré" : "Article enregistré", "success");
+    newsAdmin.editId = null; newsPublic = { items: [], done: false, loaded: false, openId: null };
+    renderNewsAdminTab(main);
+  };
+  root.querySelectorAll(".na-list .manage-row").forEach(r => {
+    const n = data.find(x => x.id === r.dataset.id);
+    r.querySelector(".na-edit").onclick = () => { newsAdmin.editId = n.id; renderNewsAdminTab(main).then(() => document.getElementById("na-editor").scrollIntoView({ behavior: "smooth" })); };
+    r.querySelector(".na-del").onclick = async () => {
+      if (!confirm("Supprimer l’article « " + n.title + " » ?")) return;
+      const ok = await run(db.deleteNews(n.id), "Article non supprimé");
+      if (!ok) return;
+      newsPublic = { items: [], done: false, loaded: false, openId: null };
+      renderNewsAdminTab(main);
+    };
+  });
+}
+
 /* ---------------- ESPACE CADRES : TABLEAU DE BORD ---------------- */
 const TAB_HELP = {
   "bracket":       "Saisir les scores et suivre le tableau final.",
@@ -2571,13 +2742,13 @@ const TAB_HELP = {
   "calendar-admin":"Dates, heures et terrains des matchs.",
   "equipment":     "Inventaire, sorties et retours du matériel.",
   "partners-admin":"Partenaires, contacts et contrats.",
+  "news-admin":    "Articles du site et réseaux sociaux.",
   "staff":         "Comptes des cadres et leurs postes.",
 };
 /* Outils prévus dans les prochaines étapes, par poste. */
 const COMING_SOON = {
   coordination:    ["Messages du formulaire de contact", "Annonces internes aux cadres"],
   drh:             ["Page publique « Notre équipe »"],
-  ambassadrice:    ["Actualités du site", "Réseaux sociaux"],
   comptable:       ["Recettes, dépenses, frais d'inscription, sponsors"],
 };
 function renderDashboardTab(main) {
@@ -2799,6 +2970,8 @@ function renderAll() {
   else if (state.tab === "equipment" && canTab("equipment")) renderEquipmentTab(content);
   else if (state.tab === "partners-admin" && canTab("partners-admin")) renderPartnersAdminTab(content);
   else if (state.tab === "partners") renderPartnersTab(content);
+  else if (state.tab === "news") renderNewsTab(content);
+  else if (state.tab === "news-admin" && canTab("news-admin")) renderNewsAdminTab(content);
   else if (state.tab === "scorers") renderScorersTab(content);
   else if (state.tab === "assists") renderAssistsTab(content);
   else if (state.tab === "dashboard" && canTab("dashboard")) renderDashboardTab(content);
@@ -2837,6 +3010,7 @@ function subscribeRealtime() {
     .on("postgres_changes", { event: "*", schema: "public", table: "settings" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "matches" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "partners" }, scheduleReload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "news" }, () => { newsPublic = { items: [], done: false, loaded: false, openId: newsPublic.openId }; scheduleReload(); })
     .subscribe();
 }
 
