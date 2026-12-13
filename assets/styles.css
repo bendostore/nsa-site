@@ -415,3 +415,8 @@
   .hm-cta-btn { background: #fff; color: #4c1d95; }
   @media (max-width: 900px) { .hm-stats { grid-template-columns: repeat(2, 1fr); } .hm-two { grid-template-columns: 1fr; } }
   @media (max-width: 520px) { .hm-team span { white-space: normal; } .hm-mid { min-width: 74px; } .hm-cta { padding: 24px; } }
+  /* LANGUE */
+  #header-action { display: flex; align-items: center; gap: 10px; }
+  .lang-switch { display: flex; background: var(--surfaceAlt); border-radius: 999px; padding: 3px; border: 1px solid var(--border); }
+  .lang-switch button { padding: 6px 12px; border-radius: 999px; border: none; background: transparent; color: var(--textDim); font-weight: 800; font-size: 12px; cursor: pointer; font-family: inherit; }
+  .lang-switch button.on { background: var(--gradient); color: #fff; }

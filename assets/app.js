@@ -116,6 +116,78 @@ function updateSaveState() {
   el.className = "save-state" + (state.saving ? " saving" : "");
 }
 
+/* ---------------- LANGUE DU SITE (FR / EN) ----------------
+   Le site public existe en français et en anglais ; le choix du visiteur est
+   retenu dans son navigateur. L'espace cadres reste en français. */
+const I18N = {
+  tab_home: ["Accueil", "Home"], tab_news: ["Actualités", "News"], tab_calendar: ["Calendrier", "Calendar"],
+  tab_teams: ["Équipes", "Teams"], tab_scorers: ["Buteurs", "Top Scorers"], tab_assists: ["Passeurs", "Top Assists"],
+  tab_partners: ["Partenaires", "Partners"], tab_contact: ["Contact", "Contact"],
+  staff_area: ["Espace cadres", "Staff area"],
+  competition: ["COMPÉTITION", "COMPETITION"],
+  hero_empty: ["Bienvenue sur le site officiel de la National Sports Association.", "Welcome to the official website of the National Sports Association."],
+  st_teams: ["équipes en compétition", "teams competing"], st_played: ["matchs joués", "matches played"],
+  st_goals: ["buts marqués", "goals scored"], st_upcoming: ["matchs à venir", "upcoming matches"],
+  last_results: ["Derniers résultats", "Latest results"], see_all: ["Tout voir →", "See all →"],
+  next_matches: ["Prochains matchs", "Upcoming matches"], calendar_link: ["Calendrier →", "Calendar →"],
+  no_results: ["Les premiers résultats apparaîtront ici.", "The first results will appear here."],
+  no_calendar: ["Le calendrier sera bientôt publié.", "The schedule will be published soon."],
+  news: ["Actualités", "News"], all_news: ["Toutes les actualités →", "All news →"],
+  no_news_home: ["Les actualités de la NSA arrivent bientôt.", "NSA news is coming soon."],
+  our_partners: ["Nos partenaires", "Our partners"], see_all_partners: ["Voir tous →", "See all →"],
+  cta_title: ["Inscrire une équipe à la prochaine saison", "Register a team for next season"],
+  cta_text: ["Écoles et universités : contactez la NSA pour participer à nos championnats.", "Schools and universities: contact the NSA to take part in our championships."],
+  contact_us: ["Nous contacter", "Contact us"],
+  tbd: ["À désigner", "TBD"], postponed: ["reporté", "postponed"],
+  leg1: ["aller", "1st leg"], leg2: ["retour", "2nd leg"],
+  r_round16: ["Huitième", "Round of 16"], r_qf: ["Quart", "Quarter-final"], r_sf: ["Demie", "Semi-final"], r_final: ["Finale", "Final"],
+  teams: ["Équipes", "Teams"], all_teams: ["Toutes les équipes", "All teams"], goals_lc: ["buts", "goals"],
+  no_teams: ["Aucune équipe enregistrée pour cette compétition.", "No teams registered for this competition yet."],
+  top_scorers: ["Meilleurs buteurs", "Top Scorers"], top_assists: ["Meilleurs passeurs", "Top Assists"],
+  goals_uc: ["BUTS", "GOALS"], assists_uc: ["PASSES", "ASSISTS"],
+  bracket: ["Tableau du tournoi", "Tournament Bracket"],
+  bracket_sub: ["Les scores font avancer les équipes automatiquement.", "Scores propagate automatically through the bracket."],
+  bracket_scroll: ["Faites défiler pour voir tout le tableau", "Scroll to explore the full bracket"],
+  vb_r16: ["HUITIÈMES", "ROUND OF 16"], vb_qf: ["QUARTS", "QUARTER-FINALS"], vb_sf: ["DEMI-FINALES", "SEMI-FINALS"], vb_final: ["FINALE", "FINAL"],
+  vb_match: ["MATCH", "MATCH"], vb_leg1: ["ALLER", "1ST LEG"], vb_leg2: ["RETOUR", "2ND LEG"], vb_pens: ["TAB", "PENS"],
+  wins: ["gagne", "wins"], qualifies: ["qualifié", "qualifies"],
+  calendar: ["Calendrier", "Calendar"], no_match: ["Aucun match programmé pour le moment.", "No matches scheduled yet."],
+  past_matches: ["Matchs passés", "Past matches"],
+  s_reporte: ["Reporté", "Postponed"], s_annule: ["Annulé", "Cancelled"], s_termine: ["Terminé", "Played"], s_prevu: ["Prévu", "Scheduled"],
+  back_news: ["Toutes les actualités", "All news"], featured: ["À la une", "Featured"],
+  no_news: ["Aucune actualité pour le moment.", "No news yet."], more_news: ["Voir plus d’actualités", "More news"],
+  partners: ["Partenaires", "Partners"], no_partners: ["Nos partenaires seront bientôt présentés ici.", "Our partners will be presented here soon."],
+  tier_principal: ["Partenaire principal", "Main partner"], tier_officiel: ["Partenaire officiel", "Official partner"],
+  tier_soutien: ["Soutien", "Supporter"], tier_media: ["Partenaire média", "Media partner"],
+  write_nsa: ["Écrire à la NSA", "Write to the NSA"], find_us: ["Nous trouver", "Find us"],
+  f_name: ["Nom complet", "Full name"], f_email: ["E-mail", "Email"], f_phone: ["Téléphone (facultatif)", "Phone (optional)"],
+  f_message: ["Votre message", "Your message"], f_send: ["Envoyer le message", "Send message"], f_sending: ["Envoi…", "Sending…"],
+  f_thanks: ["Merci, votre message est bien envoyé.", "Thank you, your message has been sent."],
+  f_thanks2: ["L’équipe de la NSA vous répondra par e-mail.", "The NSA team will reply by email."],
+  f_short: ["Votre message est trop court", "Your message is too short"],
+  f_error: ["Envoi impossible pour le moment. Réessayez plus tard.", "Unable to send right now. Please try again later."],
+  sub_general: ["Question générale", "General question"], sub_inscription: ["Inscrire une équipe", "Register a team"],
+  sub_partenariat: ["Devenir partenaire", "Become a partner"], sub_presse: ["Presse et médias", "Press and media"],
+  sub_benevolat: ["Bénévolat", "Volunteering"], sub_autre: ["Autre", "Other"],
+  loading: ["Chargement…", "Loading…"],
+};
+let LANG = "fr";
+try { const saved = localStorage.getItem("nsa_lang"); if (saved === "fr" || saved === "en") LANG = saved; } catch (e) {}
+function t(key) { const v = I18N[key]; return v ? v[LANG === "en" ? 1 : 0] : key; }
+function loc() { return LANG === "en" ? "en-GB" : "fr-FR"; }
+function setLang(l) {
+  LANG = l;
+  try { localStorage.setItem("nsa_lang", l); } catch (e) {}
+  document.documentElement.lang = l;
+  renderAll();
+}
+function roundLabel(r) { return t("r_" + r); }
+function langSwitchHtml() {
+  return '<div class="lang-switch" role="group" aria-label="Langue / Language">' +
+    '<button type="button" data-lang="fr" class="'+(LANG === "fr" ? "on" : "")+'">FR</button>' +
+    '<button type="button" data-lang="en" class="'+(LANG === "en" ? "on" : "")+'">EN</button></div>';
+}
+
 /* ---------------- POSTES DES CADRES ----------------
    Les règles de sécurité de la base (supabase/02_postes.sql) décident de ce
    que chaque poste peut écrire. Ici on n'affiche que les onglets utiles. */
@@ -698,7 +770,7 @@ function renderHeader() {
 
   const tabsEl = document.getElementById("tabs");
   tabsEl.innerHTML = "";
-  const pub = [["home","Home"],["news","News"],["calendar","Calendar"],["teams","Teams"],["scorers","Top Scorers"],["assists","Top Assists"],["partners","Partners"],["contact","Contact"]];
+  const pub = ["home","news","calendar","teams","scorers","assists","partners","contact"].map(k => [k, t("tab_" + k)]);
   const adm = STAFF_TABS.filter(t => t[2]()).map(t => [t[0], t[1]]);
   const list = isStaff() ? adm.concat(pub) : pub;
   list.forEach(([key,label]) => {
@@ -710,7 +782,8 @@ function renderHeader() {
   });
 
   const actionEl = document.getElementById("header-action");
-  actionEl.innerHTML = "";
+  actionEl.innerHTML = langSwitchHtml();
+  actionEl.querySelectorAll("[data-lang]").forEach(b => b.onclick = () => setLang(b.dataset.lang));
   if (isStaff()) {
     const b = document.createElement("button");
     b.className = "btn btn-ghost";
@@ -764,7 +837,7 @@ function renderSiteFooter() {
     (socialIcons.length ? '<div class="social-row">'+socialIcons.map(([name,url]) =>
       '<a class="social-circle" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+icon(name,17)+'</a>'
     ).join("")+'</div>' : '') +
-    '<div class="copyright">© '+new Date().getFullYear()+' National Sports Association · <a href="#admin" class="staff-link">Espace cadres</a></div>';
+    '<div class="copyright">© '+new Date().getFullYear()+' National Sports Association · <a href="#admin" class="staff-link">'+t("staff_area")+'</a></div>';
 }
 
 /* ---------------- RENDU : ACCUEIL ---------------- */
@@ -777,9 +850,9 @@ function renderHero(container) {
   if (slides.length === 0) {
     container.innerHTML =
       '<div class="hero"><div class="hero-empty">' +
-      '<span class="eyebrow">' + esc(compLabel().toUpperCase()) + ' COMPETITION</span>' +
+      '<span class="eyebrow">' + esc(compLabel().toUpperCase()) + ' '+t("competition")+'</span>' +
       '<h1>National Sports Association</h1>' +
-      '<p>The administrator hasn\u2019t added any slider images yet \u2014 they\u2019ll appear here once uploaded.</p>' +
+      '<p>'+t("hero_empty")+'</p>' +
       '</div></div>';
     return;
   }
@@ -932,7 +1005,7 @@ function renderTopScorers(teams, container, editable) {
         '<div class="scorer-rank">'+(i+1)+'</div>' +
         scorerAvatarHtml(p) +
         '<div class="scorer-info"><div style="font-weight:700;font-size:15px">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div style="color:var(--textDim);font-size:12.5px">'+esc(p.teamName)+'</div></div>' +
-        '<div class="scorer-goals"><div class="n" style="display:flex;align-items:center;gap:8px;justify-content:flex-end">'+soccerBallIcon(28)+p.goals+'</div><div class="label">GOALS</div></div>' +
+        '<div class="scorer-goals"><div class="n" style="display:flex;align-items:center;gap:8px;justify-content:flex-end">'+soccerBallIcon(28)+p.goals+'</div><div class="label">'+t("goals_uc")+'</div></div>' +
         (editable ? (
           '<span class="icon-btn" id="edit-sc-'+p.id+'" style="cursor:pointer;margin-left:8px">'+icon("edit",14)+'</span>' +
           (canManageTeams() ? '<span class="icon-btn danger" id="del-sc-'+p.id+'" style="cursor:pointer;margin-left:6px">'+icon("trash",14)+'</span>' : '')
@@ -968,19 +1041,19 @@ function renderHome(main) {
 
   /* Derniers résultats : matchs du calendrier avec score, sinon scores du tableau. */
   let results = matches.filter(m => !upcoming.includes(m)).reverse()
-    .map(m => { const t = matchTeams(m); return { a: t.a, b: t.b, score: matchScore(m, t.tie), label: t.tie ? ROUND_LABELS[t.tie.round] + (m.leg ? (m.leg === 1 ? " · aller" : " · retour") : "") : "", date: m.startsAt }; })
+    .map(m => { const mt = matchTeams(m); return { a: mt.a, b: mt.b, score: matchScore(m, mt.tie), label: mt.tie ? roundLabel(mt.tie.round) + (m.leg ? (m.leg === 1 ? " · " + t("leg1") : " · " + t("leg2")) : "") : "", date: m.startsAt }; })
     .filter(r => r.score);
   if (!results.length) {
-    ["final","sf","qf","round16"].forEach(r => comp.bracket[r].forEach(t => {
-      [[t.leg2, "retour"], [t.leg1, t.isSingleMatch ? "" : "aller"]].forEach(([leg, lbl]) => {
-        if (leg && legComplete(leg) && !(t.isSingleMatch && lbl === "retour"))
-          results.push({ a: findTeam(t.teamAId), b: findTeam(t.teamBId), score: leg.scoreA + " - " + leg.scoreB, label: ROUND_LABELS[t.round] + (lbl ? " · " + lbl : ""), date: null });
+    ["final","sf","qf","round16"].forEach(r => comp.bracket[r].forEach(tie => {
+      [[tie.leg2, "retour"], [tie.leg1, tie.isSingleMatch ? "" : "aller"]].forEach(([leg, lbl]) => {
+        if (leg && legComplete(leg) && !(tie.isSingleMatch && lbl === "retour"))
+          results.push({ a: findTeam(tie.teamAId), b: findTeam(tie.teamBId), score: leg.scoreA + " - " + leg.scoreB, label: roundLabel(tie.round) + (lbl ? " · " + t(lbl === "aller" ? "leg1" : "leg2") : ""), date: null });
       });
     }));
   }
   results = results.slice(0, 4);
 
-  const teamCell = (team, right) => '<div class="hm-team'+(right ? ' right' : '')+'">'+(right ? '<span>'+esc(team ? team.name : "À désigner")+'</span>'+crestHtml(team || "?", 30) : crestHtml(team || "?", 30)+'<span>'+esc(team ? team.name : "À désigner")+'</span>')+'</div>';
+  const teamCell = (team, right) => '<div class="hm-team'+(right ? ' right' : '')+'">'+(right ? '<span>'+esc(team ? team.name : t("tbd"))+'</span>'+crestHtml(team || "?", 30) : crestHtml(team || "?", 30)+'<span>'+esc(team ? team.name : t("tbd"))+'</span>')+'</div>';
   const partners = state.partners.filter(p => p.scope === "ALL" || p.scope === state.competition);
 
   main.innerHTML =
@@ -988,36 +1061,36 @@ function renderHome(main) {
     '<div id="hero-container"></div>' +
 
     '<div class="hm-stats">' +
-      '<div class="hm-stat"><b>'+comp.teams.length+'</b><span>équipes en compétition</span></div>' +
-      '<div class="hm-stat"><b>'+played+'</b><span>matchs joués</span></div>' +
-      '<div class="hm-stat"><b>'+goals+'</b><span>buts marqués</span></div>' +
-      '<div class="hm-stat"><b>'+upcoming.length+'</b><span>matchs à venir</span></div>' +
+      '<div class="hm-stat"><b>'+comp.teams.length+'</b><span>'+t("st_teams")+'</span></div>' +
+      '<div class="hm-stat"><b>'+played+'</b><span>'+t("st_played")+'</span></div>' +
+      '<div class="hm-stat"><b>'+goals+'</b><span>'+t("st_goals")+'</span></div>' +
+      '<div class="hm-stat"><b>'+upcoming.length+'</b><span>'+t("st_upcoming")+'</span></div>' +
     '</div>' +
 
     '<div class="hm-two">' +
-      '<section><div class="hm-head"><h2>Derniers résultats</h2><button class="hm-link" data-go="calendar">Tout voir →</button></div>' +
+      '<section><div class="hm-head"><h2>'+t("last_results")+'</h2><button class="hm-link" data-go="calendar">'+t("see_all")+'</button></div>' +
         '<div class="hm-card">' + (results.length ? results.map(r =>
           '<div class="hm-match">'+teamCell(r.a)+'<div class="hm-mid"><b class="hm-score">'+esc(r.score)+'</b>'+(r.label ? '<small>'+esc(r.label)+'</small>' : '')+'</div>'+teamCell(r.b, true)+'</div>').join("")
-          : '<p class="empty-note">Les premiers résultats apparaîtront ici.</p>') + '</div></section>' +
-      '<section><div class="hm-head"><h2>Prochains matchs</h2><button class="hm-link" data-go="calendar">Calendrier →</button></div>' +
+          : '<p class="empty-note">'+t("no_results")+'</p>') + '</div></section>' +
+      '<section><div class="hm-head"><h2>'+t("next_matches")+'</h2><button class="hm-link" data-go="calendar">'+t("calendar_link")+'</button></div>' +
         '<div class="hm-card">' + (upcoming.length ? upcoming.slice(0, 4).map(m => {
-          const t = matchTeams(m);
-          return '<div class="hm-match">'+teamCell(t.a)+'<div class="hm-mid hm-when"><b>'+esc(new Date(m.startsAt).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" }))+' · '+fmtTime(m.startsAt)+'</b><small>'+esc(m.venue || (t.tie ? ROUND_LABELS[t.tie.round] : ""))+(m.status === "reporte" ? ' · reporté' : '')+'</small></div>'+teamCell(t.b, true)+'</div>';
-        }).join("") : '<p class="empty-note">Le calendrier sera bientôt publié.</p>') + '</div></section>' +
+          const mt = matchTeams(m);
+          return '<div class="hm-match">'+teamCell(mt.a)+'<div class="hm-mid hm-when"><b>'+esc(new Date(m.startsAt).toLocaleDateString(loc(), { weekday: "short", day: "numeric", month: "short" }))+' · '+fmtTime(m.startsAt)+'</b><small>'+esc(m.venue || (mt.tie ? roundLabel(mt.tie.round) : ""))+(m.status === "reporte" ? ' · '+t("postponed") : '')+'</small></div>'+teamCell(mt.b, true)+'</div>';
+        }).join("") : '<p class="empty-note">'+t("no_calendar")+'</p>') + '</div></section>' +
     '</div>' +
 
-    '<section><div class="hm-head"><h2>Actualités</h2><button class="hm-link" data-go="news">Toutes les actualités →</button></div><div id="hm-news" class="news-grid hm-news"></div></section>' +
+    '<section><div class="hm-head"><h2>'+t("news")+'</h2><button class="hm-link" data-go="news">'+t("all_news")+'</button></div><div id="hm-news" class="news-grid hm-news"></div></section>' +
 
     '<div id="visual-bracket-container"></div>' +
 
-    (partners.length ? '<section><div class="hm-head"><h2>Nos partenaires</h2><button class="hm-link" data-go="partners">Voir tous →</button></div>' +
+    (partners.length ? '<section><div class="hm-head"><h2>'+t("our_partners")+'</h2><button class="hm-link" data-go="partners">'+t("see_all_partners")+'</button></div>' +
       '<div class="hm-partners">' + partners.slice(0, 12).map(p => {
         const inner = partnerLogoHtml(p, 56) + '<span>'+esc(p.name)+'</span>';
         return p.website ? '<a class="hm-partner" href="'+esc(p.website)+'" target="_blank" rel="noopener noreferrer" title="'+esc(p.name)+'">'+inner+'</a>' : '<div class="hm-partner" title="'+esc(p.name)+'">'+inner+'</div>';
       }).join("") + '</div></section>' : '') +
 
-    '<div class="hm-cta"><div><h2>Inscrire une équipe à la prochaine saison</h2><p>Écoles et universités : contactez la NSA pour participer à nos championnats.</p></div>' +
-      '<button class="btn hm-cta-btn" data-go="contact">Nous contacter</button></div>' +
+    '<div class="hm-cta"><div><h2>'+t("cta_title")+'</h2><p>'+t("cta_text")+'</p></div>' +
+      '<button class="btn hm-cta-btn" data-go="contact">'+t("contact_us")+'</button></div>' +
     '</div>';
 
   renderHero(document.getElementById("hero-container"));
@@ -1036,7 +1109,7 @@ async function fillHomeNews() {
     '<button class="news-card'+(n.pinned ? ' pinned' : '')+'" data-id="'+n.id+'">' +
       (n.cover_url ? '<img src="'+n.cover_url+'" alt=""/>' : '<div class="news-noimg">NSA</div>') +
       '<div class="news-card-body"><div class="news-date">'+newsDate(n.published_at)+'</div><h3>'+esc(n.title)+'</h3>'+(n.summary ? '<p>'+esc(n.summary)+'</p>' : '')+'</div></button>'
-  ).join("") : '<p class="empty-note">Les actualités de la NSA arrivent bientôt.</p>';
+  ).join("") : '<p class="empty-note">'+t("no_news_home")+'</p>';
   box.querySelectorAll(".news-card").forEach(c => c.onclick = () => { newsPublic.openId = c.dataset.id; state.tab = "news"; renderAll(); window.scrollTo(0, 0); });
 }
 
@@ -1045,7 +1118,7 @@ function renderTeamDetail(main, team) {
   const wrap = document.createElement("div");
   const back = document.createElement("button");
   back.className = "back-btn";
-  back.innerHTML = icon("chevLeft",16) + " All teams";
+  back.innerHTML = icon("chevLeft",16) + " " + t("all_teams");
   back.onclick = () => { state.selectedTeamId = null; renderAll(); };
   wrap.appendChild(back);
 
@@ -1103,7 +1176,7 @@ function renderTeamDetail(main, team) {
       row.innerHTML =
         '<div class="player-num">'+p.number+'</div>' +
         '<div style="flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:8px">' +
-        '<div style="min-width:0"><div class="player-name">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div class="player-sub">'+esc(p.position)+' \u00b7 '+p.goals+' goals</div></div>' +
+        '<div style="min-width:0"><div class="player-name">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div class="player-sub">'+esc(p.position)+' \u00b7 '+p.goals+' '+t("goals_lc")+'</div></div>' +
         (state.isAdmin ? '<span class="icon-btn" id="edit-p-'+p.id+'" style="cursor:pointer;flex-shrink:0">'+icon("edit",14)+'</span>' : '') +
         '</div>';
       grid.appendChild(row);
@@ -1189,22 +1262,22 @@ function renderTeamsTab(main) {
     const team = findTeam(state.selectedTeamId);
     if (team) { renderTeamDetail(main, team); return; }
   }
-  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("users",16)+'</span>'+esc(compLabel())+' Teams</div><div id="teams-tab-grid"></div>';
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("users",16)+'</span>'+esc(compLabel())+' \u00b7 '+t("teams")+'</div><div id="teams-tab-grid"></div>';
   if (cur().teams.length === 0) {
     document.getElementById("teams-tab-grid").innerHTML =
-      '<p class="empty-note">Aucune équipe enregistrée pour cette compétition. L\u2019administrateur peut en ajouter depuis le panneau de contrôle.</p>';
+      '<p class="empty-note">'+t("no_teams")+'</p>';
     return;
   }
   renderTeamsGrid(cur().teams, document.getElementById("teams-tab-grid"));
 }
 
 function renderScorersTab(main) {
-  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("crown",16,"#f5c542")+'</span>'+esc(compLabel())+' Top Scorers</div><div id="scorers-tab-list"></div>';
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("crown",16,"#f5c542")+'</span>'+esc(compLabel())+' \u00b7 '+t("top_scorers")+'</div><div id="scorers-tab-list"></div>';
   renderTopScorers(cur().teams, document.getElementById("scorers-tab-list"), state.isAdmin);
 }
 
 function renderAssistsTab(main) {
-  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("crown",16,"#60a5fa")+'</span>'+esc(compLabel())+' Top Assists</div><div id="assists-tab-list"></div>';
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("crown",16,"#60a5fa")+'</span>'+esc(compLabel())+' \u00b7 '+t("top_assists")+'</div><div id="assists-tab-list"></div>';
   renderTopAssists(cur().teams, document.getElementById("assists-tab-list"), state.isAdmin);
 }
 
@@ -1301,7 +1374,7 @@ function renderTopAssists(teams, container, editable) {
         '<div class="scorer-rank">'+(i+1)+'</div>' +
         scorerAvatarHtml(p) +
         '<div class="scorer-info"><div style="font-weight:700;font-size:15px">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div style="color:var(--textDim);font-size:12.5px">'+esc(p.teamName)+'</div></div>' +
-        '<div class="scorer-goals"><div class="n" style="display:flex;align-items:center;gap:8px;justify-content:flex-end">'+soccerBallIcon(28)+p.assists+'</div><div class="label">ASSISTS</div></div>' +
+        '<div class="scorer-goals"><div class="n" style="display:flex;align-items:center;gap:8px;justify-content:flex-end">'+soccerBallIcon(28)+p.assists+'</div><div class="label">'+t("assists_uc")+'</div></div>' +
         (editable ? (
           '<span class="icon-btn" id="edit-as-'+p.id+'" style="cursor:pointer;margin-left:8px">'+icon("edit",14)+'</span>' +
           (canManageTeams() ? '<span class="icon-btn danger" id="del-as-'+p.id+'" style="cursor:pointer;margin-left:6px">'+icon("trash",14)+'</span>' : '')
@@ -1445,24 +1518,24 @@ function vbScoreInput(idAttr, value, disabled, small) {
   return '<input type="number" min="0" class="score-input" data-vb="'+idAttr+'" value="'+(value===null||value===undefined?"":value)+'" placeholder="-" '+(disabled?"disabled":"")+' style="'+(small?"width:25px;height:23px;font-size:11px":"")+'"/>';
 }
 function vbTeamHtml(team, align) {
-  const t = team || { name: "TBD", logo: null };
-  const crest = '<div class="crest-sm crest" style="width:19px;height:19px;font-size:7px'+(t.logo?';background:var(--surfaceAlt);padding:2px':'')+'">'+(t.logo ? '<img src="'+t.logo+'" style="width:100%;height:100%;object-fit:contain;border-radius:4px"/>' : esc(initials(t.name)))+'</div>';
-  return '<div class="vb-team'+(align==="right"?" right":"")+'">'+crest+'<span>'+esc(t.name)+'</span></div>';
+  const tm = team || { name: t("tbd"), logo: null };
+  const crest = '<div class="crest-sm crest" style="width:19px;height:19px;font-size:7px'+(tm.logo?';background:var(--surfaceAlt);padding:2px':'')+'">'+(tm.logo ? '<img src="'+tm.logo+'" style="width:100%;height:100%;object-fit:contain;border-radius:4px"/>' : esc(initials(tm.name)))+'</div>';
+  return '<div class="vb-team'+(align==="right"?" right":"")+'">'+crest+'<span>'+esc(tm.name)+'</span></div>';
 }
 function vbCardHtml(tie, isFinal, x, y) {
   const teamA = findTeam(tie.teamAId), teamB = findTeam(tie.teamBId);
   const needsPen = tieNeedsPenalties(tie);
   const winnerId = tieWinnerId(tie);
   const legsHtml = tie.isSingleMatch
-    ? '<div class="vb-leg-line"><span class="leg-tag">MATCH</span>' + vbScoreInput(tie.id+"|leg1|scoreA", tie.leg1.scoreA, !state.isAdmin) + '<span class="colon">:</span>' + vbScoreInput(tie.id+"|leg1|scoreB", tie.leg1.scoreB, !state.isAdmin) + '</div>'
-    : '<div class="vb-leg-line"><span class="leg-tag">1ST LEG</span>' + vbScoreInput(tie.id+"|leg1|scoreA", tie.leg1.scoreA, !state.isAdmin) + '<span class="colon">:</span>' + vbScoreInput(tie.id+"|leg1|scoreB", tie.leg1.scoreB, !state.isAdmin) + '</div>' +
-      '<div class="vb-leg-line"><span class="leg-tag">2ND LEG</span>' + vbScoreInput(tie.id+"|leg2|scoreA", tie.leg2.scoreA, !state.isAdmin) + '<span class="colon">:</span>' + vbScoreInput(tie.id+"|leg2|scoreB", tie.leg2.scoreB, !state.isAdmin) + '</div>';
+    ? '<div class="vb-leg-line"><span class="leg-tag">'+t("vb_match")+'</span>' + vbScoreInput(tie.id+"|leg1|scoreA", tie.leg1.scoreA, !state.isAdmin) + '<span class="colon">:</span>' + vbScoreInput(tie.id+"|leg1|scoreB", tie.leg1.scoreB, !state.isAdmin) + '</div>'
+    : '<div class="vb-leg-line"><span class="leg-tag">'+t("vb_leg1")+'</span>' + vbScoreInput(tie.id+"|leg1|scoreA", tie.leg1.scoreA, !state.isAdmin) + '<span class="colon">:</span>' + vbScoreInput(tie.id+"|leg1|scoreB", tie.leg1.scoreB, !state.isAdmin) + '</div>' +
+      '<div class="vb-leg-line"><span class="leg-tag">'+t("vb_leg2")+'</span>' + vbScoreInput(tie.id+"|leg2|scoreA", tie.leg2.scoreA, !state.isAdmin) + '<span class="colon">:</span>' + vbScoreInput(tie.id+"|leg2|scoreB", tie.leg2.scoreB, !state.isAdmin) + '</div>';
   return (
     '<div class="vb-card'+(isFinal?" final":"")+'" data-tie="'+tie.id+'" style="left:'+x+'px;top:'+y+'px">' +
     '<div class="vb-teams-row">' + vbTeamHtml(teamA, "left") + '<span class="vb-vs">VS</span>' + vbTeamHtml(teamB, "right") + '</div>' +
     legsHtml +
-    (needsPen ? '<div class="vb-pens-line">PENS ' + vbScoreInput(tie.id+"|pen|scoreA", tie.penalties.scoreA, !state.isAdmin, true) + '<span class="colon">:</span>' + vbScoreInput(tie.id+"|pen|scoreB", tie.penalties.scoreB, !state.isAdmin, true) + '</div>' : '') +
-    (winnerId && findTeam(winnerId) ? '<div class="vb-qualified-tag">'+esc(findTeam(winnerId).name)+(isFinal ? ' wins' : ' qualifies')+'</div>' : '') +
+    (needsPen ? '<div class="vb-pens-line">'+t("vb_pens")+' ' + vbScoreInput(tie.id+"|pen|scoreA", tie.penalties.scoreA, !state.isAdmin, true) + '<span class="colon">:</span>' + vbScoreInput(tie.id+"|pen|scoreB", tie.penalties.scoreB, !state.isAdmin, true) + '</div>' : '') +
+    (winnerId && findTeam(winnerId) ? '<div class="vb-qualified-tag">'+esc(findTeam(winnerId).name)+(isFinal ? ' '+t("wins") : ' '+t("qualifies"))+'</div>' : '') +
     '</div>'
   );
 }
@@ -1511,7 +1584,7 @@ function renderVisualBracket(container) {
   const r16 = b.round16, qf = b.qf, sf = b.sf, final = b.final[0];
   if (!final || r16.length < 8) {
     container.innerHTML =
-      '<div class="vb-title-row">'+icon("trophy",22,"var(--primary)")+'<h2 class="vb-title">Tournament Bracket</h2></div>' +
+      '<div class="vb-title-row">'+icon("trophy",22,"var(--primary)")+'<h2 class="vb-title">'+t("bracket")+'</h2></div>' +
       '<p class="empty-note">Le tableau n\u2019est pas encore initialisé dans la base de données. Exécutez le script supabase/schema.sql, puis rechargez la page.</p>';
     return;
   }
@@ -1526,26 +1599,26 @@ function renderVisualBracket(container) {
   const r16LeftX = L.colX.r16L, r16RightX = L.colX.r16R;
   r16.slice(0,4).forEach((tie,i) => { cardsHtml += vbCardHtml(tie, false, r16LeftX, L.r16Ys[i]); });
   r16.slice(4,8).forEach((tie,i) => { cardsHtml += vbCardHtml(tie, false, r16RightX, L.r16Ys[i]); });
-  labelsHtml += '<div class="vb-round-label" style="left:'+r16LeftX+'px;top:10px;width:'+VB_CARD_W+'px">ROUND OF 16</div>';
-  labelsHtml += '<div class="vb-round-label" style="left:'+r16RightX+'px;top:10px;width:'+VB_CARD_W+'px">ROUND OF 16</div>';
+  labelsHtml += '<div class="vb-round-label" style="left:'+r16LeftX+'px;top:10px;width:'+VB_CARD_W+'px">'+t("vb_r16")+'</div>';
+  labelsHtml += '<div class="vb-round-label" style="left:'+r16RightX+'px;top:10px;width:'+VB_CARD_W+'px">'+t("vb_r16")+'</div>';
 
   const qfLeftX = L.colX.qfL, qfRightX = L.colX.qfR;
   qf.slice(0,2).forEach((tie,i) => { cardsHtml += vbCardHtml(tie, false, qfLeftX, L.qfYs[i]); });
   qf.slice(2,4).forEach((tie,i) => { cardsHtml += vbCardHtml(tie, false, qfRightX, L.qfYs[i]); });
-  labelsHtml += '<div class="vb-round-label" style="left:'+qfLeftX+'px;top:100px;width:'+VB_CARD_W+'px">QUARTER-FINALS</div>';
-  labelsHtml += '<div class="vb-round-label" style="left:'+qfRightX+'px;top:100px;width:'+VB_CARD_W+'px">QUARTER-FINALS</div>';
+  labelsHtml += '<div class="vb-round-label" style="left:'+qfLeftX+'px;top:100px;width:'+VB_CARD_W+'px">'+t("vb_qf")+'</div>';
+  labelsHtml += '<div class="vb-round-label" style="left:'+qfRightX+'px;top:100px;width:'+VB_CARD_W+'px">'+t("vb_qf")+'</div>';
 
   const sfLeftX = L.colX.sfL, sfRightX = L.colX.sfR;
   cardsHtml += vbCardHtml(sf[0], false, sfLeftX, L.sfY);
   cardsHtml += vbCardHtml(sf[1], false, sfRightX, L.sfY);
-  labelsHtml += '<div class="vb-round-label" style="left:'+sfLeftX+'px;top:'+(L.sfY-24)+'px;width:'+VB_CARD_W+'px">SEMI-FINALS</div>';
-  labelsHtml += '<div class="vb-round-label" style="left:'+sfRightX+'px;top:'+(L.sfY-24)+'px;width:'+VB_CARD_W+'px">SEMI-FINALS</div>';
+  labelsHtml += '<div class="vb-round-label" style="left:'+sfLeftX+'px;top:'+(L.sfY-24)+'px;width:'+VB_CARD_W+'px">'+t("vb_sf")+'</div>';
+  labelsHtml += '<div class="vb-round-label" style="left:'+sfRightX+'px;top:'+(L.sfY-24)+'px;width:'+VB_CARD_W+'px">'+t("vb_sf")+'</div>';
 
   const finalX = L.colX.final;
   cardsHtml += vbCardHtml(final, true, finalX, L.finalY);
   const trophyX = finalX + VB_CARD_W/2 - 36;
   cardsHtml += trophySlotHtml(trophyX, L.finalY - 100);
-  labelsHtml += '<div class="vb-final-label" style="left:'+finalX+'px;top:'+(L.finalY-22)+'px;width:'+VB_CARD_W+'px">FINAL</div>';
+  labelsHtml += '<div class="vb-final-label" style="left:'+finalX+'px;top:'+(L.finalY-22)+'px;width:'+VB_CARD_W+'px">'+t("vb_final")+'</div>';
 
   for (let pair = 0; pair < 2; pair++) {
     const y1 = L.r16Ys[pair*2] + cardCenterY, y2 = L.r16Ys[pair*2+1] + cardCenterY;
@@ -1586,9 +1659,9 @@ function renderVisualBracket(container) {
   const canvasHeight = 820;
 
   container.innerHTML =
-    '<div class="vb-title-row">'+icon("trophy",22,"var(--primary)")+'<h2 class="vb-title">Tournament Bracket</h2></div>' +
-    '<p class="vb-subtitle">Scores propagate automatically through the bracket.</p>' +
-    '<p class="vb-scroll-hint">'+icon("chevLeft",13)+' Scroll to explore the full bracket '+icon("chevRight",13)+'</p>' +
+    '<div class="vb-title-row">'+icon("trophy",22,"var(--primary)")+'<h2 class="vb-title">'+t("bracket")+'</h2></div>' +
+    '<p class="vb-subtitle">'+t("bracket_sub")+'</p>' +
+    '<p class="vb-scroll-hint">'+icon("chevLeft",13)+' '+t("bracket_scroll")+' '+icon("chevRight",13)+'</p>' +
     '<div class="vb-outer"><div class="vb-canvas" style="width:'+canvasWidth+'px;height:'+canvasHeight+'px">' +
       '<svg class="vb-lines" width="'+canvasWidth+'" height="'+canvasHeight+'">' + linesHtml + '</svg>' +
       labelsHtml + cardsHtml +
@@ -1938,8 +2011,8 @@ const MATCH_STATUS = { prevu: "Prévu", reporte: "Reporté", annule: "Annulé", 
 const ROUND_LABELS = { round16: "Huitième", qf: "Quart", sf: "Demie", final: "Finale" };
 function tieLabel(tie) {
   const a = findTeam(tie.teamAId), b = findTeam(tie.teamBId);
-  return ROUND_LABELS[tie.round] + (tie.round === "final" ? "" : " " + (tie.idx + 1)) +
-    " · " + (a ? a.name : "À désigner") + " – " + (b ? b.name : "À désigner");
+  return roundLabel(tie.round) + (tie.round === "final" ? "" : " " + (tie.idx + 1)) +
+    " · " + (a ? a.name : t("tbd")) + " – " + (b ? b.name : t("tbd"));
 }
 /* Équipes d'un match : celles de la confrontation liée si elle existe
    (les tours suivants se remplissent avec les vainqueurs), sinon celles saisies. */
@@ -1957,26 +2030,26 @@ function matchScore(m, tie) {
   return legComplete(leg) ? leg.scoreA + " - " + leg.scoreB : null;
 }
 function fmtDay(iso) {
-  return new Date(iso).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  return new Date(iso).toLocaleDateString(loc(), { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 }
 function fmtTime(iso) {
-  return new Date(iso).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" });
 }
 function matchRowHtml(m, admin) {
-  const t = matchTeams(m);
-  const score = matchScore(m, t.tie);
-  const stage = t.tie ? ROUND_LABELS[t.tie.round] + (m.leg ? (m.leg === 1 ? " · aller" : " · retour") : "") : "";
+  const mt = matchTeams(m);
+  const score = matchScore(m, mt.tie);
+  const stage = mt.tie ? roundLabel(mt.tie.round) + (m.leg ? (m.leg === 1 ? " · " + t("leg1") : " · " + t("leg2")) : "") : "";
   return '<div class="cal-row'+(m.status === "annule" ? " cancelled" : "")+'" data-id="'+m.id+'">' +
     '<div class="cal-time"><b>'+fmtTime(m.startsAt)+'</b>'+(m.venue ? '<span>'+esc(m.venue)+'</span>' : '')+'</div>' +
     '<div class="cal-teams">' +
-      '<div class="cal-team">'+crestHtml(t.a || "?", 30)+'<span>'+esc(t.a ? t.a.name : "À désigner")+'</span></div>' +
+      '<div class="cal-team">'+crestHtml(mt.a || "?", 30)+'<span>'+esc(mt.a ? mt.a.name : t("tbd"))+'</span></div>' +
       '<div class="cal-mid">'+(score ? '<b class="cal-score">'+score+'</b>' : '<span class="cal-vs">VS</span>')+(stage ? '<small>'+esc(stage)+'</small>' : '')+'</div>' +
-      '<div class="cal-team right"><span>'+esc(t.b ? t.b.name : "À désigner")+'</span>'+crestHtml(t.b || "?", 30)+'</div>' +
+      '<div class="cal-team right"><span>'+esc(mt.b ? mt.b.name : t("tbd"))+'</span>'+crestHtml(mt.b || "?", 30)+'</div>' +
     '</div>' +
     (admin
       ? '<div class="cal-admin"><select class="cal-status">'+Object.keys(MATCH_STATUS).map(k => '<option value="'+k+'"'+(k === m.status ? ' selected' : '')+'>'+MATCH_STATUS[k]+'</option>').join("")+'</select>' +
         '<button class="icon-btn danger cal-del" title="Supprimer">'+icon("trash",15)+'</button></div>'
-      : (m.status !== "prevu" ? '<span class="cal-badge '+m.status+'">'+MATCH_STATUS[m.status]+'</span>' : '')) +
+      : (m.status !== "prevu" ? '<span class="cal-badge '+m.status+'">'+t("s_" + m.status)+'</span>' : '')) +
     (m.notes ? '<div class="cal-notes">'+esc(m.notes)+'</div>' : '') +
     '</div>';
 }
@@ -1996,9 +2069,9 @@ function renderCalendarTab(main) {
   const upcoming = all.filter(m => new Date(m.startsAt).getTime() >= now && m.status !== "termine");
   const past = all.filter(m => !upcoming.includes(m)).reverse().slice(0, 12);
   main.innerHTML =
-    '<div class="section-title"><span class="dot">'+icon("swords",16)+'</span>'+esc(compLabel())+' Calendar</div>' +
-    '<div class="panel"><h3>Prochains matchs</h3>' + (upcoming.length ? matchListHtml(upcoming, false) : '<p class="empty-note">Aucun match programmé pour le moment.</p>') + '</div>' +
-    (past.length ? '<div class="panel"><h3>Matchs passés</h3>' + matchListHtml(past, false) + '</div>' : '');
+    '<div class="section-title"><span class="dot">'+icon("swords",16)+'</span>'+esc(compLabel())+' \u00b7 '+t("calendar")+'</div>' +
+    '<div class="panel"><h3>'+t("next_matches")+'</h3>' + (upcoming.length ? matchListHtml(upcoming, false) : '<p class="empty-note">'+t("no_match")+'</p>') + '</div>' +
+    (past.length ? '<div class="panel"><h3>'+t("past_matches")+'</h3>' + matchListHtml(past, false) + '</div>' : '');
 }
 function renderCalendarAdminTab(main) {
   const ties = [];
@@ -2082,7 +2155,7 @@ function slugify(str) {
     .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || ("cat-" + Date.now());
 }
 function todayIso() { return new Date().toISOString().slice(0, 10); }
-function fmtShortDate(d) { return d ? new Date(d + (d.length === 10 ? "T12:00:00" : "")).toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric" }) : ""; }
+function fmtShortDate(d) { return d ? new Date(d + (d.length === 10 ? "T12:00:00" : "")).toLocaleDateString(loc(), { day: "2-digit", month: "2-digit", year: "numeric" }) : ""; }
 /* État d'un équipement à partir de ses mouvements. */
 function equipStock(item, moves) {
   let out = 0, lastOut = null;
@@ -2430,7 +2503,7 @@ async function renderEquipmentTab(main) {
       '<table class="staff-table"><thead><tr><th>Date</th><th>Mouvement</th><th>Équipement</th><th>Qté</th><th>Personne / match</th><th>Retour prévu</th><th>Note</th></tr></thead><tbody>' +
       shown.map(m => {
         const it = itemOf(m.equipment_id);
-        return '<tr><td>'+new Date(m.moved_at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })+'</td>' +
+        return '<tr><td>'+new Date(m.moved_at).toLocaleString(loc(), { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })+'</td>' +
           '<td><span class="st-badge'+(m.kind === "retour" ? ' on' : ' warn')+'">'+(m.kind === "sortie" ? "Sortie" : "Retour")+'</span></td>' +
           '<td>'+esc(it ? it.name + (it.inventory_code ? " · " + it.inventory_code : "") : "?")+'</td><td>'+m.quantity+'</td>' +
           '<td>'+esc(m.who || "—")+'</td><td>'+(m.due_at ? fmtShortDate(m.due_at) : "")+'</td><td>'+esc(m.notes || "")+'</td></tr>';
@@ -2449,7 +2522,7 @@ async function renderEquipmentTab(main) {
     const lines = [["Date","Mouvement","Équipement","Code","N° de série","Catégorie","Quantité","Personne / match","Retour prévu","Note"].map(cell).join(";")];
     histAll.forEach(m => {
       const it = itemOf(m.equipment_id) || {};
-      lines.push([new Date(m.moved_at).toLocaleString("fr-FR"), m.kind === "sortie" ? "Sortie" : "Retour", it.name || "?", it.inventory_code || "", it.serial_number || "",
+      lines.push([new Date(m.moved_at).toLocaleString(loc()), m.kind === "sortie" ? "Sortie" : "Retour", it.name || "?", it.inventory_code || "", it.serial_number || "",
         it.category ? catOf(it.category).name : "", m.quantity, m.who || "", m.due_at || "", m.notes || ""].map(cell).join(";"));
     });
     const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
@@ -2475,21 +2548,21 @@ function partnerLogoHtml(p, size) {
     : '<div class="pt-logo empty" style="width:'+size+'px;height:'+size+'px">'+esc(initials(p.name))+'</div>';
 }
 function daysUntil(d) { return d ? Math.ceil((new Date(d + "T23:59:59") - Date.now()) / 86400000) : null; }
-function fmtMoney(n, cur) { return n == null ? "" : Number(n).toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + " " + cur; }
+function fmtMoney(n, cur) { return n == null ? "" : Number(n).toLocaleString(loc(), { maximumFractionDigits: 2 }) + " " + cur; }
 
 /* Vitrine publique. */
 function renderPartnersTab(main) {
   const list = state.partners.filter(p => p.scope === "ALL" || p.scope === state.competition);
-  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("users",16)+'</span>Partners</div>' +
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("users",16)+'</span>'+t("partners")+'</div>' +
     (list.length ? Object.keys(PARTNER_TIERS).map(tier => {
       const g = list.filter(p => p.tier === tier);
       if (!g.length) return "";
-      return '<div class="panel"><h3>'+esc(PARTNER_TIERS[tier])+'</h3><div class="pt-public-grid'+(tier === "principal" ? " big" : "")+'">' +
+      return '<div class="panel"><h3>'+esc(t("tier_" + tier))+'</h3><div class="pt-public-grid'+(tier === "principal" ? " big" : "")+'">' +
         g.map(p => {
           const inner = partnerLogoHtml(p, tier === "principal" ? 96 : 64) + '<div><b>'+esc(p.name)+'</b>'+(p.description ? '<p>'+esc(p.description)+'</p>' : '')+'</div>';
           return p.website ? '<a class="pt-card" href="'+esc(p.website)+'" target="_blank" rel="noopener noreferrer">'+inner+'</a>' : '<div class="pt-card">'+inner+'</div>';
         }).join("") + '</div></div>';
-    }).join("") : '<div class="panel"><p class="empty-note" style="margin:0">Nos partenaires seront bientôt présentés ici.</p></div>');
+    }).join("") : '<div class="panel"><p class="empty-note" style="margin:0">'+t("no_partners")+'</p></div>');
 }
 
 async function renderPartnersAdminTab(main) {
@@ -2692,7 +2765,7 @@ function newsBodyHtml(text) {
   return String(text || "").split(/\n\s*\n/).map(par => par.trim()).filter(Boolean)
     .map(par => '<p>' + esc(par).replace(/\n/g, "<br/>") + '</p>').join("");
 }
-function newsDate(iso) { return new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" }); }
+function newsDate(iso) { return new Date(iso).toLocaleDateString(loc(), { day: "numeric", month: "long", year: "numeric" }); }
 
 async function loadMorePublicNews() {
   const from = newsPublic.items.length;
@@ -2707,13 +2780,13 @@ async function loadMorePublicNews() {
 }
 
 async function renderNewsTab(main) {
-  if (!newsPublic.loaded) { main.innerHTML = '<p class="empty-note">Chargement…</p>'; await loadMorePublicNews(); }
+  if (!newsPublic.loaded) { main.innerHTML = '<p class="empty-note">'+t("loading")+'</p>'; await loadMorePublicNews(); }
   if (state.tab !== "news") return;
   const list = newsPublic.items.filter(newsScopeOk);
   const open = newsPublic.openId && newsPublic.items.find(n => n.id === newsPublic.openId);
   if (open) {
     main.innerHTML =
-      '<button class="back-btn" id="news-back">'+icon("chevLeft",16)+' Toutes les actualités</button>' +
+      '<button class="back-btn" id="news-back">'+icon("chevLeft",16)+' '+t("back_news")+'</button>' +
       '<article class="news-article">' +
         (open.cover_url ? '<img class="news-cover" src="'+open.cover_url+'" alt=""/>' : '') +
         '<div class="news-date">'+newsDate(open.published_at)+'</div>' +
@@ -2725,14 +2798,14 @@ async function renderNewsTab(main) {
     return;
   }
   main.innerHTML =
-    '<div class="section-title"><span class="dot">'+icon("image",16)+'</span>News</div>' +
+    '<div class="section-title"><span class="dot">'+icon("image",16)+'</span>'+t("news")+'</div>' +
     (list.length ? '<div class="news-grid">' + list.map(n =>
       '<button class="news-card'+(n.pinned ? ' pinned' : '')+'" data-id="'+n.id+'">' +
         (n.cover_url ? '<img src="'+n.cover_url+'" alt=""/>' : '<div class="news-noimg">NSA</div>') +
         '<div class="news-card-body"><div class="news-date">'+(n.pinned ? 'À la une · ' : '')+newsDate(n.published_at)+'</div>' +
         '<h3>'+esc(n.title)+'</h3>'+(n.summary ? '<p>'+esc(n.summary)+'</p>' : '')+'</div></button>'
-    ).join("") + '</div>' : '<div class="panel"><p class="empty-note" style="margin:0">Aucune actualité pour le moment.</p></div>') +
-    (!newsPublic.done ? '<div class="eq-more"><button class="btn btn-subtle" id="news-more">Voir plus d’actualités</button></div>' : '');
+    ).join("") + '</div>' : '<div class="panel"><p class="empty-note" style="margin:0">'+t("no_news")+'</p></div>') +
+    (!newsPublic.done ? '<div class="eq-more"><button class="btn btn-subtle" id="news-more">'+t("more_news")+'</button></div>' : '');
   main.querySelectorAll(".news-card").forEach(c => c.onclick = () => { newsPublic.openId = c.dataset.id; renderAll(); window.scrollTo(0, 0); });
   const more = document.getElementById("news-more");
   if (more) more.onclick = async () => { more.disabled = true; await loadMorePublicNews(); renderNewsTab(main); };
@@ -3079,17 +3152,17 @@ function renderContactTab(main) {
   main.innerHTML =
     '<div class="section-title"><span class="dot">'+icon("mapPin",16)+'</span>Contact</div>' +
     '<div class="contact-wrap">' +
-      '<div class="panel"><h3>Écrire à la NSA</h3>' +
+      '<div class="panel"><h3>'+t("write_nsa")+'</h3>' +
         '<form id="ct-form">' +
-          '<div class="field-row"><input type="text" id="ct-name" placeholder="Nom complet" maxlength="120" required/><input type="email" id="ct-email" placeholder="E-mail" maxlength="200" required/></div>' +
-          '<div class="field-row"><input type="text" id="ct-phone" placeholder="Téléphone (facultatif)" maxlength="40"/>' +
-            '<select id="ct-subject">'+Object.keys(CONTACT_SUBJECTS).map(k => '<option value="'+k+'">'+CONTACT_SUBJECTS[k]+'</option>').join("")+'</select></div>' +
-          '<textarea id="ct-message" rows="7" maxlength="5000" placeholder="Votre message" required></textarea>' +
+          '<div class="field-row"><input type="text" id="ct-name" placeholder="'+t("f_name")+'" maxlength="120" required/><input type="email" id="ct-email" placeholder="'+t("f_email")+'" maxlength="200" required/></div>' +
+          '<div class="field-row"><input type="text" id="ct-phone" placeholder="'+t("f_phone")+'" maxlength="40"/>' +
+            '<select id="ct-subject">'+Object.keys(CONTACT_SUBJECTS).map(k => '<option value="'+k+'">'+t("sub_" + k)+'</option>').join("")+'</select></div>' +
+          '<textarea id="ct-message" rows="7" maxlength="5000" placeholder="'+t("f_message")+'" required></textarea>' +
           '<input type="text" id="ct-website" tabindex="-1" autocomplete="off" class="ct-hp" aria-hidden="true"/>' +
-          '<button type="submit" class="btn btn-primary" id="ct-send" style="margin-top:12px">Envoyer le message</button>' +
-        '</form><div id="ct-done" style="display:none"><h3>Merci, votre message est bien envoyé.</h3><p class="desc">L’équipe de la NSA vous répondra par e-mail.</p></div>' +
+          '<button type="submit" class="btn btn-primary" id="ct-send" style="margin-top:12px">'+t("f_send")+'</button>' +
+        '</form><div id="ct-done" style="display:none"><h3>'+t("f_thanks")+'</h3><p class="desc">'+t("f_thanks2")+'</p></div>' +
       '</div>' +
-      '<div class="panel"><h3>Nous trouver</h3>' +
+      '<div class="panel"><h3>'+t("find_us")+'</h3>' +
         (state.footer.address ? '<p class="contact-line">'+icon("mapPin",15)+' '+esc(state.footer.address)+'</p>' : '') +
         (socials.length ? '<div class="social-row" style="justify-content:flex-start;margin-top:14px">'+socials.map(([k]) => '<a class="social-circle" href="'+esc(state.footer.social[k])+'" target="_blank" rel="noopener noreferrer">'+icon(k,17)+'</a>').join("")+'</div>' : '') +
       '</div>' +
@@ -3102,11 +3175,11 @@ function renderContactTab(main) {
       phone: document.getElementById("ct-phone").value.trim(), subject: document.getElementById("ct-subject").value,
       message: document.getElementById("ct-message").value.trim(),
     };
-    if (row.message.length < 5) { toast("Votre message est trop court", "error"); return; }
-    const btn = document.getElementById("ct-send"); btn.disabled = true; btn.textContent = "Envoi…";
+    if (row.message.length < 5) { toast(t("f_short"), "error"); return; }
+    const btn = document.getElementById("ct-send"); btn.disabled = true; btn.textContent = t("f_sending");
     const { error } = await sb.from("contact_messages").insert(row);
-    btn.disabled = false; btn.textContent = "Envoyer le message";
-    if (error) { toast("Envoi impossible pour le moment. Réessayez plus tard.", "error"); console.error(error); return; }
+    btn.disabled = false; btn.textContent = t("f_send");
+    if (error) { toast(t("f_error"), "error"); console.error(error); return; }
     document.getElementById("ct-form").style.display = "none";
     document.getElementById("ct-done").style.display = "";
   };
@@ -3143,7 +3216,7 @@ async function renderMessagesTab(main) {
       const badge = { nouveau: "", en_cours: " warn", traite: " on", archive: "" }[m.status];
       return '<div class="pt-row'+(open ? ' open' : '')+'" data-id="'+m.id+'"><div class="pt-head msg-head">' +
         '<div class="pt-info"><b>'+esc(m.name)+' <span class="eq-sub" style="display:inline">· '+esc(CONTACT_SUBJECTS[m.subject])+'</span></b>' +
-        '<span>'+new Date(m.created_at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })+(m.assigned_poste ? ' · transmis à '+esc(posteLabel(m.assigned_poste)) : '')+'</span>' +
+        '<span>'+new Date(m.created_at).toLocaleString(loc(), { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })+(m.assigned_poste ? ' · transmis à '+esc(posteLabel(m.assigned_poste)) : '')+'</span>' +
         (open ? '' : '<span class="msg-preview">'+esc(m.message.slice(0, 140))+(m.message.length > 140 ? '…' : '')+'</span>') + '</div>' +
         '<span class="st-badge'+badge+'">'+MSG_STATUS[m.status]+'</span></div>' +
         (open ? '<div class="pt-body">' +
@@ -3191,7 +3264,7 @@ async function renderMessagesTab(main) {
   });
 }
 function handledStamp(action) {
-  return (state.staff.fullName || posteLabel(state.staff.poste)) + " (" + posteLabel(state.staff.poste) + "), " + action + " le " + new Date().toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return (state.staff.fullName || posteLabel(state.staff.poste)) + " (" + posteLabel(state.staff.poste) + "), " + action + " le " + new Date().toLocaleString(loc(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 /* Annonces internes : la Coordination écrit, chaque cadre les voit sur son tableau de bord. */
@@ -3213,7 +3286,7 @@ async function renderAnnouncementsTab(main) {
     '</div>' +
     '<div class="panel"><h3>Annonces ('+data.length+')</h3>' +
       (data.length ? data.map(a => '<div class="manage-row" data-id="'+a.id+'"><div class="left" style="flex-direction:column;align-items:flex-start;gap:2px"><b>'+(a.pinned ? '★ ' : '')+esc(a.title)+'</b>' +
-        '<span class="eq-sub">'+new Date(a.created_at).toLocaleDateString("fr-FR")+(a.author_name ? ' · '+esc(a.author_name) : '')+' · '+(a.audience.length ? a.audience.map(posteLabel).map(esc).join(", ") : 'Tous les cadres')+(a.expires_at ? ' · jusqu’au '+fmtShortDate(a.expires_at) : '')+'</span></div>' +
+        '<span class="eq-sub">'+new Date(a.created_at).toLocaleDateString(loc())+(a.author_name ? ' · '+esc(a.author_name) : '')+' · '+(a.audience.length ? a.audience.map(posteLabel).map(esc).join(", ") : 'Tous les cadres')+(a.expires_at ? ' · jusqu’au '+fmtShortDate(a.expires_at) : '')+'</span></div>' +
         '<button class="icon-btn danger an-del" title="Supprimer">'+icon("trash",15)+'</button></div>').join("") : '<p class="empty-note">Aucune annonce.</p>') +
     '</div>';
   document.getElementById("an-add").onclick = async () => {
@@ -3247,7 +3320,7 @@ async function fillDashboardInbox() {
   box.innerHTML =
     (pending.length ? '<button class="dash-card dash-alert" data-tab="messages"><b>'+pending.length+' message(s) à traiter</b><span>'+(can("coordination") ? 'Formulaire de contact du site' : 'Transmis à votre poste par la Coordination')+'</span></button>' : '') +
     (anns.length ? '<h3 class="dash-sub">Annonces</h3><div class="panel dash-ann">' + anns.map(a =>
-      '<div class="dash-ann-item"><b>'+(a.pinned ? '★ ' : '')+esc(a.title)+'</b>'+(a.body ? '<p>'+esc(a.body).replace(/\n/g, "<br/>")+'</p>' : '')+'<span class="eq-sub">'+new Date(a.created_at).toLocaleDateString("fr-FR")+(a.author_name ? ' · '+esc(a.author_name) : '')+'</span></div>').join("") + '</div>' : '');
+      '<div class="dash-ann-item"><b>'+(a.pinned ? '★ ' : '')+esc(a.title)+'</b>'+(a.body ? '<p>'+esc(a.body).replace(/\n/g, "<br/>")+'</p>' : '')+'<span class="eq-sub">'+new Date(a.created_at).toLocaleDateString(loc())+(a.author_name ? ' · '+esc(a.author_name) : '')+'</span></div>').join("") + '</div>' : '');
   const btn = box.querySelector(".dash-alert");
   if (btn) btn.onclick = () => { state.tab = "messages"; renderAll(); };
 }
