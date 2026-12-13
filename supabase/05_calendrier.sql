@@ -1,5 +1,5 @@
 -- ============================================================================
--- NSA — Étape 4 (1/5) : calendrier des matchs (Directeur de la logistique)
+-- NSA — Étape 4 (1/5) : calendrier des matchs (Directeur des opérations sportives)
 -- À exécuter une fois dans : Supabase > SQL Editor > New query > Run.
 -- Peut être relancé sans risque.
 -- ============================================================================
@@ -30,13 +30,13 @@ drop policy if exists "matches_delete" on public.matches;
 
 -- Tout le monde voit le calendrier.
 create policy "matches_public_read" on public.matches for select to anon, authenticated using (true);
--- Le Directeur de la logistique le gère (le Président et le Réseau informatique aussi).
+-- Le Directeur des opérations sportives le gère (le Président et le Réseau informatique aussi).
 create policy "matches_insert" on public.matches for insert to authenticated
-  with check (public.has_poste('dir_logistique'));
+  with check (public.has_poste('dir_sport'));
 create policy "matches_update" on public.matches for update to authenticated
-  using (public.has_poste('dir_logistique')) with check (public.has_poste('dir_logistique'));
+  using (public.has_poste('dir_sport')) with check (public.has_poste('dir_sport'));
 create policy "matches_delete" on public.matches for delete to authenticated
-  using (public.has_poste('dir_logistique'));
+  using (public.has_poste('dir_sport'));
 
 -- Mise à jour en direct chez les visiteurs.
 do $$ begin

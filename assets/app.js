@@ -132,6 +132,8 @@ const POSTES = {
 };
 /* Postes qui ont accès à tout. */
 const POSTES_TOTAL = ["president", "informatique"];
+/* Nom de la fonction Supabase qui crée les comptes des cadres. */
+const STAFF_FUNCTION = "smart-service";
 /* Postes que la DRH ne peut pas attribuer. */
 const POSTES_RESERVES = ["president", "informatique"];
 
@@ -150,7 +152,7 @@ const STAFF_TABS = [
   ["bracket",       "Match & Bracket", () => can("dir_sport", "chef_sport")],
   ["manage-teams",  "Manage Teams",    () => can("dir_sport", "chef_sport")],
   ["sliders-admin", "Sliders",         () => can("ambassadrice", "coordination")],
-  ["calendar-admin","Calendrier",      () => can("dir_logistique")],
+  ["calendar-admin","Calendrier",      () => can("dir_sport")],
   ["settings",      "Settings",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
@@ -330,10 +332,11 @@ const db = {
       .order("created_at", { ascending: true });
   },
   updateStaff(userId, patch) { return sb.from("staff").update(patch).eq("user_id", userId); },
-  /* La création d'un compte passe par la fonction serveur create-staff
-     (supabase/functions/create-staff), seule à pouvoir créer un utilisateur. */
+  /* La création d'un compte passe par la fonction serveur
+     (code : supabase/functions/create-staff/index.ts), seule à pouvoir créer
+     un utilisateur. Dans Supabase, elle est déployée sous le nom STAFF_FUNCTION. */
   async createStaff(payload) {
-    const { data, error } = await sb.functions.invoke("create-staff", { body: payload });
+    const { data, error } = await sb.functions.invoke(STAFF_FUNCTION, { body: payload });
     if (error) {
       let msg = error.message;
       try { const body = await error.context.json(); if (body && body.error) msg = body.error; } catch (e) {}
@@ -1907,7 +1910,7 @@ const TAB_HELP = {
 const COMING_SOON = {
   coordination:    ["Messages du formulaire de contact", "Annonces internes aux cadres"],
   drh:             ["Page publique « Notre équipe »"],
-  dir_logistique:  ["Suivi du matériel"],
+  dir_logistique:  ["Équipements : inventaire, sorties et retours"],
   dir_partenariat: ["Page Partenaires et suivi des contrats"],
   ambassadrice:    ["Actualités du site", "Réseaux sociaux"],
   comptable:       ["Recettes, dépenses, frais d'inscription, sponsors"],
