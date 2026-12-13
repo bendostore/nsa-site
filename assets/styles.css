@@ -360,3 +360,12 @@
   .news-article h1 { font-size: 34px; line-height: 1.15; margin: 8px 0 12px; }
   .news-lead { font-size: 18px; color: var(--textDim); line-height: 1.55; }
   .news-body p { font-size: 16px; line-height: 1.75; margin: 0 0 16px; }
+  /* FINANCES */
+  .fin-in { color: #4ade80; }
+  .fin-out { color: #f87171; }
+  .fin-period { align-items: center; }
+  .fin-two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .fin-two .panel { margin-bottom: 20px; }
+  .fin-table td { vertical-align: top; }
+  .dash-stat b.fin-in, .dash-stat b.fin-out { font-size: 22px; }
+  @media (max-width: 900px) { .fin-two { grid-template-columns: 1fr; } }

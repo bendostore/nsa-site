@@ -157,6 +157,7 @@ const STAFF_TABS = [
   ["equipment",     "Équipements",     () => can("dir_logistique", "coordination", "chef_sport")],
   ["partners-admin","Partenaires",     () => can("dir_partenariat", "comptable", "coordination")],
   ["news-admin",    "Actualités",      () => can("ambassadrice", "coordination")],
+  ["finance",       "Finances",        () => can("comptable", "coordination")],
   ["settings",      "Settings",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
@@ -356,6 +357,29 @@ const db = {
   insertContract(row) { return sb.from("partner_contracts").insert(row); },
   updateContract(id, patch) { return sb.from("partner_contracts").update(patch).eq("id", id); },
   deleteContract(id) { return sb.from("partner_contracts").delete().eq("id", id); },
+
+  /* --- finances (tout l'historique, par paquets de 1000) --- */
+  async loadFinance() {
+    const [cats, partners] = await Promise.all([
+      sb.from("finance_categories").select("*").order("sort_order").order("name"),
+      sb.from("partners").select("id, name").order("name"),
+    ]);
+    if (cats.error) throw cats.error;
+    const entries = [];
+    for (let from = 0; ; from += 1000) {
+      const r = await sb.from("finance_entries").select("*")
+        .order("entry_date", { ascending: false }).order("created_at", { ascending: false }).range(from, from + 999);
+      if (r.error) throw r.error;
+      entries.push(...r.data);
+      if (r.data.length < 1000) break;
+    }
+    return { categories: cats.data, entries, partners: partners.error ? [] : partners.data };
+  },
+  insertFinance(row) { return sb.from("finance_entries").insert(row); },
+  updateFinance(id, patch) { return sb.from("finance_entries").update(patch).eq("id", id); },
+  deleteFinance(id) { return sb.from("finance_entries").delete().eq("id", id); },
+  insertFinanceCategory(row) { return sb.from("finance_categories").insert(row); },
+  deleteFinanceCategory(id) { return sb.from("finance_categories").delete().eq("id", id); },
 
   /* --- actualités --- */
   listNewsAdmin() { return sb.from("news").select("*").order("published_at", { ascending: false }); },
@@ -2733,6 +2757,228 @@ async function renderNewsAdminTab(main) {
   });
 }
 
+/* ---------------- FINANCES (Comptable) ----------------
+   Les montants restent dans leur devise (USD, CDF, EUR) : aucun taux de change
+   n'est inventé, chaque total est donné par devise. */
+const PAY_METHODS = { especes: "Espèces", mobile_money: "Mobile money", banque: "Banque", autre: "Autre" };
+const CURRENCIES = ["USD", "CDF", "EUR"];
+let finView = { period: "year", from: "", to: "", kind: "", cat: "", status: "", q: "", limit: 50, editId: null };
+
+function finRange() {
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+  const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  if (finView.period === "month") return [iso(new Date(y, m, 1)), iso(new Date(y, m + 1, 0))];
+  if (finView.period === "year") return [iso(new Date(y, 0, 1)), iso(new Date(y, 11, 31))];
+  if (finView.period === "custom") return [finView.from || "0000-01-01", finView.to || "9999-12-31"];
+  return ["0000-01-01", "9999-12-31"];
+}
+function sumByCurrency(list) {
+  const t = {}; list.forEach(e => { t[e.currency] = (t[e.currency] || 0) + Number(e.amount); }); return t;
+}
+function moneyList(t, empty) {
+  const keys = CURRENCIES.filter(c => t[c]);
+  return keys.length ? keys.map(c => fmtMoney(t[c], c)).join("<br/>") : (empty || "0");
+}
+
+async function renderFinanceTab(main) {
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Finances</div><div id="fin-root"><p class="empty-note">Chargement…</p></div>';
+  let data;
+  try { data = await db.loadFinance(); }
+  catch (e) {
+    const msg = /does not exist|relation|schema cache/i.test(e.message || "") ? "Lancez d’abord le script supabase/10_finances.sql dans Supabase." : e.message;
+    document.getElementById("fin-root").innerHTML = '<div class="panel"><p class="empty-note" style="margin:0">Finances indisponibles : '+esc(msg)+'</p></div>';
+    return;
+  }
+  const root = document.getElementById("fin-root");
+  if (!root) return;
+  const { categories, entries, partners } = data;
+  const editable = can("comptable");
+  const catOf = id => categories.find(c => c.id === id) || { id, name: id, kind: "depense" };
+  const allTeams = COMPS.reduce((a, c) => a.concat(state.data[c].teams.map(t => Object.assign({ comp: c }, t))), []);
+  const teamName = id => { const t = allTeams.find(x => x.id === id); return t ? t.name : ""; };
+  const partnerName = id => { const p = partners.find(x => x.id === id); return p ? p.name : ""; };
+
+  /* ----- période et filtres ----- */
+  const [from, to] = finRange();
+  const inPeriod = entries.filter(e => e.entry_date >= from && e.entry_date <= to);
+  const paid = inPeriod.filter(e => e.status === "paye");
+  const rec = sumByCurrency(paid.filter(e => e.kind === "recette")), dep = sumByCurrency(paid.filter(e => e.kind === "depense"));
+  const bal = {}; CURRENCIES.forEach(c => { if (rec[c] || dep[c]) bal[c] = (rec[c] || 0) - (dep[c] || 0); });
+  const toReceive = sumByCurrency(entries.filter(e => e.status === "attendu" && e.kind === "recette"));
+  const toPay = sumByCurrency(entries.filter(e => e.status === "attendu" && e.kind === "depense"));
+  const q = finView.q.trim().toLowerCase();
+  const list = inPeriod.filter(e => (!finView.kind || e.kind === finView.kind) && (!finView.cat || e.category_id === finView.cat) &&
+    (!finView.status || e.status === finView.status) &&
+    (!q || [e.label, e.reference, e.notes, catOf(e.category_id).name, teamName(e.team_id), partnerName(e.partner_id)].join(" ").toLowerCase().includes(q)));
+  const shown = list.slice(0, finView.limit);
+  const editing = finView.editId ? entries.find(e => e.id === finView.editId) : null;
+  const f = editing || { kind: "recette", category_id: "inscriptions", label: "", amount: "", currency: "USD", entry_date: new Date().toISOString().slice(0, 10), status: "paye", payment_method: "especes", reference: "", scope: "ALL", team_id: null, partner_id: null, notes: "" };
+
+  const catOpts = (kind, sel) => categories.filter(c => c.kind === kind).map(c => '<option value="'+c.id+'"'+(c.id === sel ? " selected" : "")+'>'+esc(c.name)+'</option>').join("");
+  const periodLabel = { month: "ce mois-ci", year: "cette année", all: "depuis le début", custom: "sur la période choisie" }[finView.period];
+
+  /* Frais d'inscription par équipe (toutes périodes). */
+  const insc = {};
+  entries.filter(e => e.category_id === "inscriptions" && e.team_id).forEach(e => {
+    insc[e.team_id] = insc[e.team_id] || { paid: {}, due: {} };
+    const box = e.status === "paye" ? insc[e.team_id].paid : insc[e.team_id].due;
+    box[e.currency] = (box[e.currency] || 0) + Number(e.amount);
+  });
+  const compTeams = cur().teams;
+
+  root.innerHTML =
+    '<div class="field-row fin-period"><select id="fin-period" style="flex:0 0 200px">' +
+      [["month","Ce mois-ci"],["year","Cette année"],["all","Depuis le début"],["custom","Période choisie"]].map(o => '<option value="'+o[0]+'"'+(o[0] === finView.period ? " selected" : "")+'>'+o[1]+'</option>').join("") + '</select>' +
+      (finView.period === "custom" ? '<input type="date" id="fin-from" value="'+esc(finView.from)+'" style="flex:0 0 170px"/><input type="date" id="fin-to" value="'+esc(finView.to)+'" style="flex:0 0 170px"/>' : '') +
+      '<span class="desc" style="margin:0;align-self:center">Montants payés '+periodLabel+'. Chaque devise est comptée à part.</span></div>' +
+    '<div class="dash-stats">' +
+      '<div class="dash-stat"><b class="fin-in">'+moneyList(rec)+'</b><span>recettes encaissées</span></div>' +
+      '<div class="dash-stat"><b class="fin-out">'+moneyList(dep)+'</b><span>dépenses payées</span></div>' +
+      '<div class="dash-stat"><b>'+moneyList(bal)+'</b><span>solde</span></div>' +
+      '<div class="dash-stat'+(Object.keys(toReceive).length || Object.keys(toPay).length ? ' alert' : '')+'"><b>'+moneyList(toReceive)+'</b><span>à recevoir'+(Object.keys(toPay).length ? ' · à payer : '+moneyList(toPay).replace(/<br\/>/g, " + ") : '')+'</span></div>' +
+    '</div>' +
+
+    (editable ?
+    '<div class="panel" id="fin-editor"><h3>'+(editing ? 'Modifier l’opération' : 'Nouvelle opération')+'</h3>' +
+      '<div class="field-row"><select id="fe-kind" style="flex:0 0 150px"><option value="recette"'+(f.kind === "recette" ? " selected" : "")+'>Recette</option><option value="depense"'+(f.kind === "depense" ? " selected" : "")+'>Dépense</option></select>' +
+        '<select id="fe-cat" style="flex:1 1 230px">'+catOpts(f.kind, f.category_id)+'</select>' +
+        '<input type="text" id="fe-label" placeholder="Libellé (ex. Inscription saison 2026)" value="'+esc(f.label)+'" style="flex:2 1 260px"/></div>' +
+      '<div class="field-row"><input type="number" id="fe-amount" min="0" step="0.01" placeholder="Montant" value="'+esc(f.amount)+'" style="flex:0 0 150px"/>' +
+        '<select id="fe-cur" style="flex:0 0 90px">'+CURRENCIES.map(c => '<option'+(c === f.currency ? " selected" : "")+'>'+c+'</option>').join("")+'</select>' +
+        '<input type="date" id="fe-date" value="'+esc(f.entry_date)+'" style="flex:0 0 170px"/>' +
+        '<select id="fe-status" style="flex:0 0 170px"><option value="paye"'+(f.status === "paye" ? " selected" : "")+'>Payé / encaissé</option><option value="attendu"'+(f.status === "attendu" ? " selected" : "")+'>Attendu (pas encore payé)</option></select>' +
+        '<select id="fe-method" style="flex:0 0 160px">'+Object.keys(PAY_METHODS).map(k => '<option value="'+k+'"'+(k === f.payment_method ? " selected" : "")+'>'+PAY_METHODS[k]+'</option>').join("")+'</select>' +
+        '<input type="text" id="fe-ref" placeholder="N° reçu / facture" value="'+esc(f.reference)+'"/></div>' +
+      '<div class="field-row" style="margin:0"><select id="fe-team"><option value="">Équipe (facultatif)</option>' +
+          COMPS.map(c => '<optgroup label="'+(c === "HIGH_SCHOOL" ? "High School" : "University")+'">'+state.data[c].teams.map(t => '<option value="'+t.id+'"'+(t.id === f.team_id ? " selected" : "")+'>'+esc(t.name)+'</option>').join("")+'</optgroup>').join("") + '</select>' +
+        '<select id="fe-partner"><option value="">Partenaire (facultatif)</option>'+partners.map(p => '<option value="'+p.id+'"'+(p.id === f.partner_id ? " selected" : "")+'>'+esc(p.name)+'</option>').join("")+'</select>' +
+        '<select id="fe-scope">'+Object.keys(PARTNER_SCOPES).map(k => '<option value="'+k+'"'+(k === f.scope ? " selected" : "")+'>'+PARTNER_SCOPES[k]+'</option>').join("")+'</select>' +
+        '<input type="text" id="fe-notes" placeholder="Note" value="'+esc(f.notes)+'"/>' +
+        '<button class="btn btn-primary" id="fe-save">'+icon("check",15)+' Enregistrer</button>' +
+        (editing ? '<button class="btn btn-ghost" id="fe-cancel">Annuler</button>' : '') + '</div>' +
+    '</div>' : '') +
+
+    '<div class="panel"><div class="eq-hist-head"><h3>Opérations ('+list.length+')</h3><button class="btn btn-subtle btn-sm" id="fin-export">Exporter (CSV)</button></div>' +
+      '<div class="field-row"><input type="text" id="fin-q" placeholder="Rechercher : libellé, n° de reçu, équipe, partenaire…" value="'+esc(finView.q)+'" style="flex:2 1 280px"/>' +
+        '<select id="fin-kind"><option value="">Recettes et dépenses</option><option value="recette"'+(finView.kind === "recette" ? " selected" : "")+'>Recettes</option><option value="depense"'+(finView.kind === "depense" ? " selected" : "")+'>Dépenses</option></select>' +
+        '<select id="fin-cat"><option value="">Toutes les catégories</option>'+categories.map(c => '<option value="'+c.id+'"'+(c.id === finView.cat ? " selected" : "")+'>'+esc(c.name)+'</option>').join("")+'</select>' +
+        '<select id="fin-status"><option value="">Tous les statuts</option><option value="paye"'+(finView.status === "paye" ? " selected" : "")+'>Payé</option><option value="attendu"'+(finView.status === "attendu" ? " selected" : "")+'>Attendu</option></select></div>' +
+      (shown.length ? '<table class="staff-table fin-table"><thead><tr><th>Date</th><th>Opération</th><th>Catégorie</th><th>Lié à</th><th>Paiement</th><th style="text-align:right">Montant</th><th>Statut</th>'+(editable ? '<th></th>' : '')+'</tr></thead><tbody>' +
+        shown.map(e => '<tr data-id="'+e.id+'"><td>'+fmtShortDate(e.entry_date)+'</td>' +
+          '<td><b>'+esc(e.label || catOf(e.category_id).name)+'</b>'+(e.notes ? '<div class="eq-sub">'+esc(e.notes)+'</div>' : '')+'</td>' +
+          '<td>'+esc(catOf(e.category_id).name)+'</td>' +
+          '<td>'+esc([teamName(e.team_id), partnerName(e.partner_id)].filter(Boolean).join(" · ") || "—")+'</td>' +
+          '<td>'+esc(PAY_METHODS[e.payment_method])+(e.reference ? '<div class="eq-sub">'+esc(e.reference)+'</div>' : '')+'</td>' +
+          '<td style="text-align:right" class="'+(e.kind === "recette" ? "fin-in" : "fin-out")+'"><b>'+(e.kind === "recette" ? "+ " : "− ")+fmtMoney(e.amount, e.currency)+'</b></td>' +
+          '<td>'+(e.status === "paye" ? '<span class="st-badge on">Payé</span>' : '<span class="st-badge warn">Attendu</span>'+(editable ? ' <button class="btn btn-subtle btn-sm fe-paid">Marquer payé</button>' : ''))+'</td>' +
+          (editable ? '<td class="eq-actions"><button class="icon-btn fe-edit" title="Modifier">'+icon("edit",15)+'</button><button class="icon-btn danger fe-del" title="Supprimer">'+icon("trash",15)+'</button></td>' : '') + '</tr>').join("") +
+        '</tbody></table>' +
+        (shown.length < list.length ? '<div class="eq-more"><button class="btn btn-subtle btn-sm" id="fin-more">Afficher 50 de plus</button><button class="btn btn-ghost btn-sm" id="fin-all">Tout afficher ('+list.length+')</button></div>' : '')
+        : '<p class="empty-note">Aucune opération '+periodLabel+'.</p>') +
+    '</div>' +
+
+    '<div class="fin-two">' +
+      '<div class="panel"><h3>Par catégorie ('+periodLabel+')</h3>' +
+        (paid.length ? '<table class="staff-table"><tbody>' + categories.map(c => {
+          const t = sumByCurrency(paid.filter(e => e.category_id === c.id));
+          return Object.keys(t).length ? '<tr><td>'+esc(c.name)+'</td><td style="text-align:right" class="'+(c.kind === "recette" ? "fin-in" : "fin-out")+'">'+moneyList(t)+'</td></tr>' : '';
+        }).join("") + '</tbody></table>' : '<p class="empty-note">Rien à afficher.</p>') + '</div>' +
+      '<div class="panel"><h3>Frais d’inscription · '+esc(compLabel())+'</h3>' +
+        (compTeams.length ? '<table class="staff-table"><tbody>' + compTeams.map(t => {
+          const s2 = insc[t.id];
+          return '<tr><td>'+esc(t.name)+'</td><td style="text-align:right">' +
+            (s2 && Object.keys(s2.paid).length ? '<span class="st-badge on">'+moneyList(s2.paid).replace(/<br\/>/g, " + ")+'</span>' : '<span class="st-badge">Non payé</span>') +
+            (s2 && Object.keys(s2.due).length ? ' <span class="st-badge warn">attendu '+moneyList(s2.due).replace(/<br\/>/g, " + ")+'</span>' : '') + '</td></tr>';
+        }).join("") + '</tbody></table>' : '<p class="empty-note">Aucune équipe.</p>') +
+      '</div>' +
+    '</div>' +
+
+    (editable ?
+    '<details class="panel eq-cats"><summary><h3 style="display:inline">Catégories ('+categories.length+')</h3></summary>' +
+      '<div class="eq-cat-list" style="margin-top:12px">' + categories.map(c => {
+        const n = entries.filter(e => e.category_id === c.id).length;
+        return '<div class="manage-row" data-cat="'+c.id+'"><div class="left"><b>'+esc(c.name)+'</b><span class="eq-sub">'+(c.kind === "recette" ? "Recette" : "Dépense")+' · '+n+' opération(s)</span></div>' +
+          (n === 0 ? '<button class="icon-btn danger fc-del" title="Supprimer">'+icon("trash",15)+'</button>' : '') + '</div>';
+      }).join("") + '</div>' +
+      '<div class="field-row" style="margin:12px 0 0"><input type="text" id="fc-name" placeholder="Nouvelle catégorie" style="flex:2 1 240px"/>' +
+        '<select id="fc-kind" style="flex:0 0 150px"><option value="recette">Recette</option><option value="depense">Dépense</option></select>' +
+        '<button class="btn btn-primary" id="fc-add">'+icon("plus",15)+' Créer</button></div>' +
+    '</details>' : '');
+
+  /* ----- filtres ----- */
+  const rerender = () => renderFinanceTab(main);
+  document.getElementById("fin-period").onchange = (e) => { finView.period = e.target.value; finView.limit = 50; rerender(); };
+  const fFrom = document.getElementById("fin-from"), fTo = document.getElementById("fin-to");
+  if (fFrom) fFrom.onchange = (e) => { finView.from = e.target.value; rerender(); };
+  if (fTo) fTo.onchange = (e) => { finView.to = e.target.value; rerender(); };
+  ["kind","cat","status"].forEach(k => { document.getElementById("fin-" + k).onchange = (e) => { finView[k] = e.target.value; finView.limit = 50; rerender(); }; });
+  let tq = null;
+  document.getElementById("fin-q").oninput = (e) => { clearTimeout(tq); tq = setTimeout(() => { finView.q = e.target.value; rerender().then(() => { const s = document.getElementById("fin-q"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }); }, 350); };
+  const more = document.getElementById("fin-more"), all = document.getElementById("fin-all");
+  if (more) more.onclick = () => { finView.limit += 50; rerender(); };
+  if (all) all.onclick = () => { finView.limit = list.length; rerender(); };
+
+  document.getElementById("fin-export").onclick = () => {
+    const cell = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const lines = [["Date","Type","Catégorie","Libellé","Montant","Devise","Statut","Paiement","Référence","Équipe","Partenaire","Compétition","Note"].map(cell).join(";")];
+    list.forEach(e => lines.push([e.entry_date, e.kind === "recette" ? "Recette" : "Dépense", catOf(e.category_id).name, e.label,
+      String(e.amount).replace(".", ","), e.currency, e.status === "paye" ? "Payé" : "Attendu", PAY_METHODS[e.payment_method], e.reference,
+      teamName(e.team_id), partnerName(e.partner_id), PARTNER_SCOPES[e.scope], e.notes].map(cell).join(";")));
+    const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+    a.download = "NSA-finances-" + from.replace("0000-01-01", "debut") + "-" + to.replace("9999-12-31", "fin") + ".csv";
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  if (!editable) return;
+
+  /* ----- saisie ----- */
+  document.getElementById("fe-kind").onchange = (e) => { document.getElementById("fe-cat").innerHTML = catOpts(e.target.value, null); };
+  const cancel = document.getElementById("fe-cancel");
+  if (cancel) cancel.onclick = () => { finView.editId = null; rerender(); };
+  document.getElementById("fe-save").onclick = async () => {
+    const v = id => document.getElementById(id).value.trim();
+    const amount = Number(v("fe-amount"));
+    if (!(amount > 0)) { toast("Indiquez un montant supérieur à 0", "error"); return; }
+    if (!v("fe-date")) { toast("Indiquez la date", "error"); return; }
+    const row = {
+      kind: v("fe-kind"), category_id: v("fe-cat"), label: v("fe-label"), amount, currency: v("fe-cur"), entry_date: v("fe-date"),
+      status: v("fe-status"), payment_method: v("fe-method"), reference: v("fe-ref"), scope: v("fe-scope"),
+      team_id: v("fe-team") || null, partner_id: v("fe-partner") || null, notes: v("fe-notes"),
+    };
+    const ok = editing
+      ? await run(db.updateFinance(editing.id, row), "Opération non enregistrée")
+      : await run(db.insertFinance(Object.assign({ id: "fe-" + Date.now() }, row)), "Opération non enregistrée");
+    if (!ok) return;
+    toast("Opération enregistrée", "success");
+    finView.editId = null;
+    rerender();
+  };
+  root.querySelectorAll(".fin-table tr[data-id]").forEach(tr => {
+    const e = entries.find(x => x.id === tr.dataset.id);
+    const paidBtn = tr.querySelector(".fe-paid");
+    if (paidBtn) paidBtn.onclick = async () => { const ok = await run(db.updateFinance(e.id, { status: "paye" }), "Statut non modifié"); if (ok) rerender(); };
+    tr.querySelector(".fe-edit").onclick = () => { finView.editId = e.id; rerender().then(() => document.getElementById("fin-editor").scrollIntoView({ behavior: "smooth" })); };
+    tr.querySelector(".fe-del").onclick = async () => {
+      if (!confirm("Supprimer cette opération de " + fmtMoney(e.amount, e.currency) + " ?")) return;
+      const ok = await run(db.deleteFinance(e.id), "Opération non supprimée");
+      if (ok) rerender();
+    };
+  });
+  document.getElementById("fc-add").onclick = async () => {
+    const name = document.getElementById("fc-name").value.trim();
+    if (!name) { toast("Indiquez le nom de la catégorie", "error"); return; }
+    let id = slugify(name); if (categories.some(c => c.id === id)) id += "-" + Date.now().toString(36);
+    const ok = await run(db.insertFinanceCategory({ id, name, kind: document.getElementById("fc-kind").value, sort_order: 500 + categories.length }), "Catégorie non créée");
+    if (ok) rerender();
+  };
+  root.querySelectorAll(".fc-del").forEach(b => b.onclick = async () => {
+    const id = b.closest("[data-cat]").dataset.cat;
+    if (!confirm("Supprimer la catégorie « " + catOf(id).name + " » ?")) return;
+    const ok = await run(db.deleteFinanceCategory(id), "Catégorie non supprimée");
+    if (ok) rerender();
+  });
+}
+
 /* ---------------- ESPACE CADRES : TABLEAU DE BORD ---------------- */
 const TAB_HELP = {
   "bracket":       "Saisir les scores et suivre le tableau final.",
@@ -2743,13 +2989,13 @@ const TAB_HELP = {
   "equipment":     "Inventaire, sorties et retours du matériel.",
   "partners-admin":"Partenaires, contacts et contrats.",
   "news-admin":    "Articles du site et réseaux sociaux.",
+  "finance":       "Recettes, dépenses, inscriptions et solde.",
   "staff":         "Comptes des cadres et leurs postes.",
 };
 /* Outils prévus dans les prochaines étapes, par poste. */
 const COMING_SOON = {
   coordination:    ["Messages du formulaire de contact", "Annonces internes aux cadres"],
   drh:             ["Page publique « Notre équipe »"],
-  comptable:       ["Recettes, dépenses, frais d'inscription, sponsors"],
 };
 function renderDashboardTab(main) {
   const st = state.staff;
@@ -2972,6 +3218,7 @@ function renderAll() {
   else if (state.tab === "partners") renderPartnersTab(content);
   else if (state.tab === "news") renderNewsTab(content);
   else if (state.tab === "news-admin" && canTab("news-admin")) renderNewsAdminTab(content);
+  else if (state.tab === "finance" && canTab("finance")) renderFinanceTab(content);
   else if (state.tab === "scorers") renderScorersTab(content);
   else if (state.tab === "assists") renderAssistsTab(content);
   else if (state.tab === "dashboard" && canTab("dashboard")) renderDashboardTab(content);
