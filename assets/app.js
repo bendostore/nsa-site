@@ -954,13 +954,90 @@ function renderTopScorers(teams, container, editable) {
 }
 
 function renderHome(main) {
+  const comp = cur();
+  /* Chiffres de la compétition affichée. */
+  let played = 0, goals = 0;
+  ["round16","qf","sf","final"].forEach(r => comp.bracket[r].forEach(t => {
+    [t.leg1, t.isSingleMatch ? null : t.leg2].forEach(leg => {
+      if (leg && legComplete(leg)) { played++; goals += Number(leg.scoreA) + Number(leg.scoreB); }
+    });
+  }));
+  const now = Date.now() - 3 * 3600 * 1000;
+  const matches = comp.matches.slice().sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
+  const upcoming = matches.filter(m => new Date(m.startsAt).getTime() >= now && m.status !== "termine" && m.status !== "annule");
+
+  /* Derniers résultats : matchs du calendrier avec score, sinon scores du tableau. */
+  let results = matches.filter(m => !upcoming.includes(m)).reverse()
+    .map(m => { const t = matchTeams(m); return { a: t.a, b: t.b, score: matchScore(m, t.tie), label: t.tie ? ROUND_LABELS[t.tie.round] + (m.leg ? (m.leg === 1 ? " · aller" : " · retour") : "") : "", date: m.startsAt }; })
+    .filter(r => r.score);
+  if (!results.length) {
+    ["final","sf","qf","round16"].forEach(r => comp.bracket[r].forEach(t => {
+      [[t.leg2, "retour"], [t.leg1, t.isSingleMatch ? "" : "aller"]].forEach(([leg, lbl]) => {
+        if (leg && legComplete(leg) && !(t.isSingleMatch && lbl === "retour"))
+          results.push({ a: findTeam(t.teamAId), b: findTeam(t.teamBId), score: leg.scoreA + " - " + leg.scoreB, label: ROUND_LABELS[t.round] + (lbl ? " · " + lbl : ""), date: null });
+      });
+    }));
+  }
+  results = results.slice(0, 4);
+
+  const teamCell = (team, right) => '<div class="hm-team'+(right ? ' right' : '')+'">'+(right ? '<span>'+esc(team ? team.name : "À désigner")+'</span>'+crestHtml(team || "?", 30) : crestHtml(team || "?", 30)+'<span>'+esc(team ? team.name : "À désigner")+'</span>')+'</div>';
+  const partners = state.partners.filter(p => p.scope === "ALL" || p.scope === state.competition);
+
   main.innerHTML =
-    '<div style="display:flex;flex-direction:column;gap:32px">' +
+    '<div class="home">' +
     '<div id="hero-container"></div>' +
+
+    '<div class="hm-stats">' +
+      '<div class="hm-stat"><b>'+comp.teams.length+'</b><span>équipes en compétition</span></div>' +
+      '<div class="hm-stat"><b>'+played+'</b><span>matchs joués</span></div>' +
+      '<div class="hm-stat"><b>'+goals+'</b><span>buts marqués</span></div>' +
+      '<div class="hm-stat"><b>'+upcoming.length+'</b><span>matchs à venir</span></div>' +
+    '</div>' +
+
+    '<div class="hm-two">' +
+      '<section><div class="hm-head"><h2>Derniers résultats</h2><button class="hm-link" data-go="calendar">Tout voir →</button></div>' +
+        '<div class="hm-card">' + (results.length ? results.map(r =>
+          '<div class="hm-match">'+teamCell(r.a)+'<div class="hm-mid"><b class="hm-score">'+esc(r.score)+'</b>'+(r.label ? '<small>'+esc(r.label)+'</small>' : '')+'</div>'+teamCell(r.b, true)+'</div>').join("")
+          : '<p class="empty-note">Les premiers résultats apparaîtront ici.</p>') + '</div></section>' +
+      '<section><div class="hm-head"><h2>Prochains matchs</h2><button class="hm-link" data-go="calendar">Calendrier →</button></div>' +
+        '<div class="hm-card">' + (upcoming.length ? upcoming.slice(0, 4).map(m => {
+          const t = matchTeams(m);
+          return '<div class="hm-match">'+teamCell(t.a)+'<div class="hm-mid hm-when"><b>'+esc(new Date(m.startsAt).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" }))+' · '+fmtTime(m.startsAt)+'</b><small>'+esc(m.venue || (t.tie ? ROUND_LABELS[t.tie.round] : ""))+(m.status === "reporte" ? ' · reporté' : '')+'</small></div>'+teamCell(t.b, true)+'</div>';
+        }).join("") : '<p class="empty-note">Le calendrier sera bientôt publié.</p>') + '</div></section>' +
+    '</div>' +
+
+    '<section><div class="hm-head"><h2>Actualités</h2><button class="hm-link" data-go="news">Toutes les actualités →</button></div><div id="hm-news" class="news-grid hm-news"></div></section>' +
+
     '<div id="visual-bracket-container"></div>' +
+
+    (partners.length ? '<section><div class="hm-head"><h2>Nos partenaires</h2><button class="hm-link" data-go="partners">Voir tous →</button></div>' +
+      '<div class="hm-partners">' + partners.slice(0, 12).map(p => {
+        const inner = partnerLogoHtml(p, 56) + '<span>'+esc(p.name)+'</span>';
+        return p.website ? '<a class="hm-partner" href="'+esc(p.website)+'" target="_blank" rel="noopener noreferrer" title="'+esc(p.name)+'">'+inner+'</a>' : '<div class="hm-partner" title="'+esc(p.name)+'">'+inner+'</div>';
+      }).join("") + '</div></section>' : '') +
+
+    '<div class="hm-cta"><div><h2>Inscrire une équipe à la prochaine saison</h2><p>Écoles et universités : contactez la NSA pour participer à nos championnats.</p></div>' +
+      '<button class="btn hm-cta-btn" data-go="contact">Nous contacter</button></div>' +
     '</div>';
+
   renderHero(document.getElementById("hero-container"));
   renderVisualBracket(document.getElementById("visual-bracket-container"));
+  main.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { state.tab = b.dataset.go; state.selectedTeamId = null; renderAll(); window.scrollTo(0, 0); });
+  fillHomeNews();
+}
+
+/* Les 3 dernières actualités, chargées après l'affichage de l'accueil. */
+async function fillHomeNews() {
+  if (!newsPublic.loaded) await loadMorePublicNews();
+  const box = document.getElementById("hm-news");
+  if (!box) return;
+  const list = newsPublic.items.filter(newsScopeOk).slice(0, 3);
+  box.innerHTML = list.length ? list.map(n =>
+    '<button class="news-card'+(n.pinned ? ' pinned' : '')+'" data-id="'+n.id+'">' +
+      (n.cover_url ? '<img src="'+n.cover_url+'" alt=""/>' : '<div class="news-noimg">NSA</div>') +
+      '<div class="news-card-body"><div class="news-date">'+newsDate(n.published_at)+'</div><h3>'+esc(n.title)+'</h3>'+(n.summary ? '<p>'+esc(n.summary)+'</p>' : '')+'</div></button>'
+  ).join("") : '<p class="empty-note">Les actualités de la NSA arrivent bientôt.</p>';
+  box.querySelectorAll(".news-card").forEach(c => c.onclick = () => { newsPublic.openId = c.dataset.id; state.tab = "news"; renderAll(); window.scrollTo(0, 0); });
 }
 
 /* ---------------- RENDU : ÉQUIPES / FICHE ÉQUIPE ---------------- */
