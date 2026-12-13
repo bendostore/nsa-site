@@ -145,3 +145,42 @@ Deux ajustements de comportement, tout le reste est identique :
 Supabase sauvegarde quotidiennement sur les offres payantes. Sur l'offre gratuite,
 faites un export manuel avant chaque grande échéance : **Database** → **Backups**,
 ou `pg_dump` avec la chaîne de connexion de **Project Settings** → **Database**.
+
+---
+
+## Version entreprise (2026) : espace cadres, postes et nouvelles pages
+
+### Scripts Supabase, dans l'ordre
+
+À lancer une fois chacun dans **SQL Editor** (tous peuvent être relancés sans risque) :
+
+| Fichier | Contenu |
+|---|---|
+| `schema.sql` | Tables du tournoi (équipes, joueurs, tableau, slider, réglages) |
+| `02_postes.sql` | Table `staff` (un compte = un cadre + un poste) et règles de sécurité par poste |
+| `03_staff_email.sql` | E-mail des cadres, protection contre la modification de son propre poste |
+| `04_sport.sql` | Validation des scores (Chef → Directeur sportif) |
+| `05_calendrier.sql` | Calendrier des matchs |
+| `06_equipements.sql` puis `07_equipements_v2.sql` | Inventaire, catégories, sorties et retours |
+| `08_partenaires.sql` | Partenaires, contacts, contrats |
+| `09_actualites.sql` | Actualités et réseaux sociaux |
+| `10_finances.sql` | Recettes et dépenses |
+| `11_coordination.sql` | Messages du formulaire de contact, annonces internes |
+
+### Fonction serveur
+
+`supabase/functions/create-staff/index.ts` crée les comptes des cadres depuis l'onglet **Cadres**.
+Elle est déployée dans Supabase sous le nom **`smart-service`** (constante `STAFF_FUNCTION` dans `assets/app.js`),
+avec **Verify JWT désactivé** (la fonction vérifie elle-même le poste de la personne connectée).
+
+### Postes
+
+`president` et `informatique` ont accès à tout. Les autres postes (`coordination`, `drh`, `dir_sport`,
+`chef_sport`, `dir_logistique`, `dir_partenariat`, `ambassadrice`, `comptable`) ne voient que leurs onglets,
+et la base refuse toute écriture hors de leur périmètre. Les onglets visibles par poste sont définis dans
+`STAFF_TABS` (`assets/app.js`).
+
+### Langue
+
+Le site public est en français et en anglais (bouton FR / EN). Les textes sont dans `I18N` (`assets/app.js`).
+L'espace cadres est en français.

@@ -170,6 +170,10 @@ const I18N = {
   sub_partenariat: ["Devenir partenaire", "Become a partner"], sub_presse: ["Presse et médias", "Press and media"],
   sub_benevolat: ["Bénévolat", "Volunteering"], sub_autre: ["Autre", "Other"],
   loading: ["Chargement…", "Loading…"],
+  footer_desc: ["Organisation des championnats High School et University.", "Organiser of the High School and University championships."],
+  ft_comp: ["Compétitions", "Competitions"], ft_org: ["L’organisation", "The organisation"], ft_contact: ["Nous trouver", "Find us"],
+  pos_Goalkeeper: ["Gardien", "Goalkeeper"], pos_Defender: ["Défenseur", "Defender"],
+  pos_Midfielder: ["Milieu", "Midfielder"], pos_Forward: ["Attaquant", "Forward"],
 };
 let LANG = "fr";
 try { const saved = localStorage.getItem("nsa_lang"); if (saved === "fr" || saved === "en") LANG = saved; } catch (e) {}
@@ -182,6 +186,8 @@ function setLang(l) {
   renderAll();
 }
 function roundLabel(r) { return t("r_" + r); }
+/* Le poste reste enregistré en anglais dans la base ; seul l'affichage est traduit. */
+function posLabel(p) { return I18N["pos_" + p] ? t("pos_" + p) : (p || ""); }
 function langSwitchHtml() {
   return '<div class="lang-switch" role="group" aria-label="Langue / Language">' +
     '<button type="button" data-lang="fr" class="'+(LANG === "fr" ? "on" : "")+'">FR</button>' +
@@ -222,9 +228,9 @@ function can() {
 /* Onglets de l'espace cadres et postes qui les voient. */
 const STAFF_TABS = [
   ["dashboard",     "Tableau de bord", () => isStaff()],
-  ["bracket",       "Match & Bracket", () => can("dir_sport", "chef_sport")],
-  ["manage-teams",  "Manage Teams",    () => can("dir_sport", "chef_sport")],
-  ["sliders-admin", "Sliders",         () => can("ambassadrice", "coordination")],
+  ["bracket",       "Tableau et scores", () => can("dir_sport", "chef_sport")],
+  ["manage-teams",  "Équipes et joueurs",    () => can("dir_sport", "chef_sport")],
+  ["sliders-admin", "Slider de l'accueil",         () => can("ambassadrice", "coordination")],
   ["calendar-admin","Calendrier",      () => can("dir_sport")],
   ["equipment",     "Équipements",     () => can("dir_logistique", "coordination", "chef_sport")],
   ["partners-admin","Partenaires",     () => can("dir_partenariat", "comptable", "coordination")],
@@ -232,7 +238,7 @@ const STAFF_TABS = [
   ["finance",       "Finances",        () => can("comptable", "coordination")],
   ["messages",      "Messages",        () => isStaff()],
   ["announcements", "Annonces",        () => can("coordination")],
-  ["settings",      "Settings",        () => can("coordination")],
+  ["settings",      "Réglages",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
 function canTab(key) {
@@ -777,7 +783,7 @@ function renderHeader() {
     const b = document.createElement("button");
     b.textContent = label;
     b.className = state.tab === key ? "active" : "";
-    b.onclick = () => { state.tab = key; state.selectedTeamId = null; editingScorerId = null; editingAssisterId = null; renderAll(); };
+    b.onclick = () => { state.tab = key; state.selectedTeamId = null; editingScorerId = null; editingAssisterId = null; closeMenu(); renderAll(); window.scrollTo(0, 0); };
     tabsEl.appendChild(b);
   });
 
@@ -799,13 +805,30 @@ function renderHeader() {
   renderSiteFooter();
 }
 
+/* Menu sur téléphone : les onglets se replient derrière un bouton. */
+function closeMenu() {
+  const h = document.querySelector("header"), b = document.getElementById("menu-toggle");
+  if (h) h.classList.remove("open");
+  if (b) b.setAttribute("aria-expanded", "false");
+}
+document.addEventListener("DOMContentLoaded", () => {
+  const b = document.getElementById("menu-toggle");
+  if (b) b.onclick = () => {
+    const h = document.querySelector("header");
+    const open = !h.classList.contains("open");
+    h.classList.toggle("open", open);
+    b.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+});
+
 function renderBrandHeader() {
   const el = document.getElementById("brand-header");
+  if (state.orgLogo) { const fav = document.getElementById("favicon"); if (fav && fav.href !== state.orgLogo) fav.href = state.orgLogo; }
   const logoInner = state.orgLogo
     ? '<img src="'+state.orgLogo+'"/>'
     : icon("shield", 30, "var(--textDim)");
   el.innerHTML =
-    '<div class="brand-logo-upload'+(can("coordination")?" editable":"")+'" id="org-logo-upload" title="'+(can("coordination")?"Upload organization logo":"")+'">'+logoInner+
+    '<div class="brand-logo-upload'+(can("coordination")?" editable":"")+'" id="org-logo-upload" title="'+(can("coordination")?"Changer le logo de la NSA":"")+'">'+logoInner+
     (can("coordination") ? '<input type="file" id="org-logo-input" accept="image/*" style="display:none"/>' : '') +
     '</div>' +
     '<h1 class="brand-title">National Sports Association</h1>' +
@@ -830,14 +853,22 @@ function renderSiteFooter() {
   const el = document.getElementById("site-footer");
   if (isStaff()) { el.style.display = "none"; return; }
   el.style.display = "block";
-  const socials = state.footer.social;
-  const socialIcons = SOCIALS.map(([k]) => [k, socials[k]]).filter(([,url]) => url);
+  const socials = SOCIALS.map(([k]) => [k, state.footer.social[k]]).filter(([,url]) => url);
+  const link = (tab, key) => '<li><button type="button" data-go="'+tab+'">'+esc(t(key))+'</button></li>';
   el.innerHTML =
-    '<div class="address">'+icon("mapPin",14)+' '+esc(state.footer.address)+'</div>' +
-    (socialIcons.length ? '<div class="social-row">'+socialIcons.map(([name,url]) =>
-      '<a class="social-circle" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+icon(name,17)+'</a>'
-    ).join("")+'</div>' : '') +
-    '<div class="copyright">© '+new Date().getFullYear()+' National Sports Association · <a href="#admin" class="staff-link">'+t("staff_area")+'</a></div>';
+    '<div class="ft-inner"><div class="ft-cols">' +
+      '<div class="ft-brand"><div class="ft-logo">'+(state.orgLogo ? '<img src="'+state.orgLogo+'" alt="NSA"/>' : '<span>NSA</span>')+'</div>' +
+        '<div><b>National Sports Association</b><p>'+esc(t("footer_desc"))+'</p></div></div>' +
+      '<div><h4>'+esc(t("ft_comp"))+'</h4><ul>'+link("calendar","tab_calendar")+link("teams","tab_teams")+link("scorers","tab_scorers")+link("assists","tab_assists")+'</ul></div>' +
+      '<div><h4>'+esc(t("ft_org"))+'</h4><ul>'+link("news","tab_news")+link("partners","tab_partners")+link("contact","tab_contact")+'</ul></div>' +
+      '<div><h4>'+esc(t("ft_contact"))+'</h4>' +
+        (state.footer.address ? '<p class="address">'+icon("mapPin",14)+' '+esc(state.footer.address)+'</p>' : '') +
+        (socials.length ? '<div class="social-row">'+socials.map(([name,url]) =>
+          '<a class="social-circle" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc(name)+'">'+icon(name,17)+'</a>').join("")+'</div>' : '') +
+      '</div>' +
+    '</div>' +
+    '<div class="ft-bottom"><span>\u00a9 '+new Date().getFullYear()+' National Sports Association</span><a href="#admin" class="staff-link">'+t("staff_area")+'</a></div></div>';
+  el.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { state.tab = b.dataset.go; state.selectedTeamId = null; renderAll(); window.scrollTo(0, 0); });
 }
 
 /* ---------------- RENDU : ACCUEIL ---------------- */
@@ -850,7 +881,7 @@ function renderHero(container) {
   if (slides.length === 0) {
     container.innerHTML =
       '<div class="hero"><div class="hero-empty">' +
-      '<span class="eyebrow">' + esc(compLabel().toUpperCase()) + ' '+t("competition")+'</span>' +
+      '<span class="eyebrow">' + (LANG === "en" ? esc(compLabel().toUpperCase()) + ' ' + t("competition") : t("competition") + ' ' + esc(compLabel().toUpperCase())) + '</span>' +
       '<h1>National Sports Association</h1>' +
       '<p>'+t("hero_empty")+'</p>' +
       '</div></div>';
@@ -921,16 +952,16 @@ function renderTopScorers(teams, container, editable) {
     addPanel.className = "panel";
     addPanel.style.marginBottom = "16px";
     addPanel.innerHTML =
-      '<h3 style="margin-bottom:10px">Add a player</h3>' +
+      '<h3 style="margin-bottom:10px">Ajouter un joueur</h3>' +
       '<div class="field-row">' +
         '<select id="ts-team" style="flex:1 1 180px">' + cur().teams.map(t => '<option value="'+t.id+'">'+esc(t.name)+'</option>').join("") + '</select>' +
-        '<input type="text" id="ts-first" placeholder="First name" style="flex:1 1 130px"/>' +
-        '<input type="text" id="ts-last" placeholder="Last name" style="flex:1 1 130px"/>' +
-        '<input type="number" id="ts-number" placeholder="Jersey #" style="flex:0 0 90px"/>' +
-        '<select id="ts-position" style="flex:0 0 150px">' + POSITIONS.map(p => '<option value="'+p+'">'+p+'</option>').join("") + '</select>' +
-        '<input type="number" id="ts-goals" placeholder="Goals" style="flex:0 0 90px"/>' +
+        '<input type="text" id="ts-first" placeholder="Prénom" style="flex:1 1 130px"/>' +
+        '<input type="text" id="ts-last" placeholder="Nom" style="flex:1 1 130px"/>' +
+        '<input type="number" id="ts-number" placeholder="N° maillot" style="flex:0 0 90px"/>' +
+        '<select id="ts-position" style="flex:0 0 150px">' + POSITIONS.map(p => '<option value="'+p+'">'+esc(posLabel(p))+'</option>').join("") + '</select>' +
+        '<input type="number" id="ts-goals" placeholder="Buts" style="flex:0 0 90px"/>' +
         '<input type="file" id="ts-photo" accept="image/*" style="flex:0 0 170px;font-size:12px"/>' +
-        '<button class="btn btn-primary" id="ts-add-btn">'+icon("plus",15)+' Add player</button>' +
+        '<button class="btn btn-primary" id="ts-add-btn">'+icon("plus",15)+' Ajouter le joueur</button>' +
       '</div>';
     container.appendChild(addPanel);
     document.getElementById("ts-add-btn").onclick = async () => {
@@ -963,7 +994,7 @@ function renderTopScorers(teams, container, editable) {
         '<div class="scorer-info" style="display:flex;flex-direction:column;gap:6px">' +
           '<div style="display:flex;gap:6px"><input type="text" id="sc-fn" value="'+esc(p.firstName)+'" style="flex:1;font-size:13px;padding:6px 8px"/><input type="text" id="sc-ln" value="'+esc(p.lastName)+'" style="flex:1;font-size:13px;padding:6px 8px"/></div>' +
           '<select id="sc-team" style="font-size:12.5px;padding:6px 8px">' + cur().teams.map(t => '<option value="'+t.id+'"'+(String(t.id)===String(p.teamId)?" selected":"")+'>'+esc(t.name)+'</option>').join("") + '</select>' +
-          '<select id="sc-position" style="font-size:12.5px;padding:6px 8px">' + POSITIONS.map(pos => '<option value="'+pos+'"'+(pos===p.position?" selected":"")+'>'+pos+'</option>').join("") + '</select>' +
+          '<select id="sc-position" style="font-size:12.5px;padding:6px 8px">' + POSITIONS.map(pos => '<option value="'+pos+'"'+(pos===p.position?" selected":"")+'>'+esc(posLabel(pos))+'</option>').join("") + '</select>' +
           '<input type="file" id="sc-photo" accept="image/*" style="font-size:11.5px"/>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:6px">' +
@@ -1128,16 +1159,16 @@ function renderTeamDetail(main, team) {
     ? '<div style="display:flex;gap:8px"><input type="text" id="team-name-input" value="'+esc(team.name)+'"/><button class="btn btn-primary btn-sm" id="save-team-name">'+icon("check",15)+'</button></div>'
     : '<h2>'+esc(team.name)+' '+(canManageTeams() ? '<span class="icon-btn" id="edit-team-name" style="cursor:pointer">'+icon("edit",15)+'</span>' : '')+'</h2>';
   const crestBlock = canManageTeams()
-    ? '<div style="position:relative;cursor:pointer" id="team-logo-upload" title="Upload team logo">'+crestHtml(team,64)+'<div style="position:absolute;bottom:-4px;right:-4px;width:22px;height:22px;border-radius:50%;background:var(--primary);display:flex;align-items:center;justify-content:center;border:2px solid var(--bg)">'+icon("camera",11,"#fff")+'</div><input type="file" id="team-logo-input" accept="image/*" style="display:none"/></div>'
+    ? '<div style="position:relative;cursor:pointer" id="team-logo-upload" title="Changer le logo de l\u2019équipe">'+crestHtml(team,64)+'<div style="position:absolute;bottom:-4px;right:-4px;width:22px;height:22px;border-radius:50%;background:var(--primary);display:flex;align-items:center;justify-content:center;border:2px solid var(--bg)">'+icon("camera",11,"#fff")+'</div><input type="file" id="team-logo-input" accept="image/*" style="display:none"/></div>'
     : crestHtml(team,64);
   const abbrHtml = canManageTeams()
     ? (state.editingTeamAbbr
         ? '<div style="display:flex;gap:6px;margin-top:6px"><input type="text" id="team-abbr-input" value="'+esc(team.abbreviation||'')+'" maxlength="12" style="width:140px;padding:5px 8px;font-size:12.5px"/><button class="btn btn-primary btn-sm" id="save-team-abbr">'+icon("check",13)+'</button></div>'
-        : '<p style="color:var(--textDim);margin:4px 0 0;display:flex;align-items:center;gap:6px">'+esc(team.abbreviation||"No abbreviation set")+' <span class="icon-btn" id="edit-team-abbr" style="cursor:pointer">'+icon("edit",12)+'</span></p>')
+        : '<p style="color:var(--textDim);margin:4px 0 0;display:flex;align-items:center;gap:6px">'+esc(team.abbreviation||"Pas d\u2019abréviation")+' <span class="icon-btn" id="edit-team-abbr" style="cursor:pointer">'+icon("edit",12)+'</span></p>')
     : '';
   head.innerHTML = crestBlock +
     '<div style="flex:1;min-width:200px">'+nameHtml+abbrHtml+'</div>' +
-    (canManageTeams() ? '<button class="btn btn-danger" id="delete-team">'+icon("trash",15)+' Remove team</button>' : '');
+    (canManageTeams() ? '<button class="btn btn-danger" id="delete-team">'+icon("trash",15)+' Supprimer l\u2019équipe</button>' : '');
   wrap.appendChild(head);
 
   const grid = document.createElement("div");
@@ -1151,9 +1182,9 @@ function renderTeamDetail(main, team) {
         '<div style="flex:1;display:flex;flex-direction:column;gap:6px">' +
         '<div style="display:flex;gap:6px"><input type="text" id="edit-fn" value="'+esc(p.firstName)+'" style="flex:1;font-size:13px;padding:6px 8px"/><input type="text" id="edit-ln" value="'+esc(p.lastName)+'" style="flex:1;font-size:13px;padding:6px 8px"/></div>' +
         '<div style="display:flex;gap:6px">' +
-        '<select id="edit-pos" style="font-size:12px;padding:6px 8px">'+POSITIONS.map(pos=>'<option value="'+pos+'"'+(pos===p.position?' selected':'')+'>'+pos+'</option>').join("")+'</select>' +
+        '<select id="edit-pos" style="font-size:12px;padding:6px 8px">'+POSITIONS.map(pos=>'<option value="'+pos+'"'+(pos===p.position?' selected':'')+'>'+esc(posLabel(pos))+'</option>').join("")+'</select>' +
         '<input type="number" id="edit-num" value="'+p.number+'" style="width:56px;font-size:12px;padding:6px 8px"/>' +
-        '<input type="number" id="edit-goals" value="'+p.goals+'" style="width:56px;font-size:12px;padding:6px 8px" title="Goals"/>' +
+        '<input type="number" id="edit-goals" value="'+p.goals+'" style="width:56px;font-size:12px;padding:6px 8px" title="Buts"/>' +
         '<button class="btn btn-primary btn-sm" id="save-player">'+icon("check",14)+'</button>' +
         '</div></div>';
       grid.appendChild(row);
@@ -1176,7 +1207,7 @@ function renderTeamDetail(main, team) {
       row.innerHTML =
         '<div class="player-num">'+p.number+'</div>' +
         '<div style="flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:8px">' +
-        '<div style="min-width:0"><div class="player-name">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div class="player-sub">'+esc(p.position)+' \u00b7 '+p.goals+' '+t("goals_lc")+'</div></div>' +
+        '<div style="min-width:0"><div class="player-name">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div class="player-sub">'+esc(posLabel(p.position))+' \u00b7 '+p.goals+' '+t("goals_lc")+'</div></div>' +
         (state.isAdmin ? '<span class="icon-btn" id="edit-p-'+p.id+'" style="cursor:pointer;flex-shrink:0">'+icon("edit",14)+'</span>' : '') +
         '</div>';
       grid.appendChild(row);
@@ -1290,16 +1321,16 @@ function renderTopAssists(teams, container, editable) {
     addPanel.className = "panel";
     addPanel.style.marginBottom = "16px";
     addPanel.innerHTML =
-      '<h3 style="margin-bottom:10px">Add a player</h3>' +
+      '<h3 style="margin-bottom:10px">Ajouter un joueur</h3>' +
       '<div class="field-row">' +
         '<select id="ta-team" style="flex:1 1 180px">' + cur().teams.map(t => '<option value="'+t.id+'">'+esc(t.name)+'</option>').join("") + '</select>' +
-        '<input type="text" id="ta-first" placeholder="First name" style="flex:1 1 130px"/>' +
-        '<input type="text" id="ta-last" placeholder="Last name" style="flex:1 1 130px"/>' +
-        '<input type="number" id="ta-number" placeholder="Jersey #" style="flex:0 0 90px"/>' +
-        '<select id="ta-position" style="flex:0 0 150px">' + POSITIONS.map(p => '<option value="'+p+'">'+p+'</option>').join("") + '</select>' +
-        '<input type="number" id="ta-assists" placeholder="Assists" style="flex:0 0 90px"/>' +
+        '<input type="text" id="ta-first" placeholder="Prénom" style="flex:1 1 130px"/>' +
+        '<input type="text" id="ta-last" placeholder="Nom" style="flex:1 1 130px"/>' +
+        '<input type="number" id="ta-number" placeholder="N° maillot" style="flex:0 0 90px"/>' +
+        '<select id="ta-position" style="flex:0 0 150px">' + POSITIONS.map(p => '<option value="'+p+'">'+esc(posLabel(p))+'</option>').join("") + '</select>' +
+        '<input type="number" id="ta-assists" placeholder="Passes" style="flex:0 0 90px"/>' +
         '<input type="file" id="ta-photo" accept="image/*" style="flex:0 0 170px;font-size:12px"/>' +
-        '<button class="btn btn-primary" id="ta-add-btn">'+icon("plus",15)+' Add player</button>' +
+        '<button class="btn btn-primary" id="ta-add-btn">'+icon("plus",15)+' Ajouter le joueur</button>' +
       '</div>';
     container.appendChild(addPanel);
     document.getElementById("ta-add-btn").onclick = async () => {
@@ -1332,7 +1363,7 @@ function renderTopAssists(teams, container, editable) {
         '<div class="scorer-info" style="display:flex;flex-direction:column;gap:6px">' +
           '<div style="display:flex;gap:6px"><input type="text" id="as-fn" value="'+esc(p.firstName)+'" style="flex:1;font-size:13px;padding:6px 8px"/><input type="text" id="as-ln" value="'+esc(p.lastName)+'" style="flex:1;font-size:13px;padding:6px 8px"/></div>' +
           '<select id="as-team" style="font-size:12.5px;padding:6px 8px">' + cur().teams.map(t => '<option value="'+t.id+'"'+(String(t.id)===String(p.teamId)?" selected":"")+'>'+esc(t.name)+'</option>').join("") + '</select>' +
-          '<select id="as-position" style="font-size:12.5px;padding:6px 8px">' + POSITIONS.map(pos => '<option value="'+pos+'"'+(pos===p.position?" selected":"")+'>'+pos+'</option>').join("") + '</select>' +
+          '<select id="as-position" style="font-size:12.5px;padding:6px 8px">' + POSITIONS.map(pos => '<option value="'+pos+'"'+(pos===p.position?" selected":"")+'>'+esc(posLabel(pos))+'</option>').join("") + '</select>' +
           '<input type="file" id="as-photo" accept="image/*" style="font-size:11.5px"/>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:6px">' +
@@ -1400,7 +1431,7 @@ function scoreInputHtml(id, value, disabled) {
   return '<input type="number" min="0" class="score-input" data-id="'+id+'" value="'+(value===null||value===undefined?"":value)+'" placeholder="\u2013" '+(disabled?"disabled":"")+'/>';
 }
 function teamOptionsHtml(selectedId) {
-  return '<option value="">Select team</option>' + cur().teams.map(t => '<option value="'+t.id+'"'+(t.id===selectedId?" selected":"")+'>'+esc(t.name)+'</option>').join("");
+  return '<option value="">Choisir une équipe</option>' + cur().teams.map(t => '<option value="'+t.id+'"'+(t.id===selectedId?" selected":"")+'>'+esc(t.name)+'</option>').join("");
 }
 function renderTieCard(tie, roundLabel) {
   const teamA = findTeam(tie.teamAId), teamB = findTeam(tie.teamBId);
@@ -1415,27 +1446,27 @@ function renderTieCard(tie, roundLabel) {
   const legsBlockHtml = tie.isSingleMatch
     ? ('<div style="margin-bottom:'+(needsPen?"10px":"4px")+'"><div class="leg-label first">MATCH</div>' +
       '<div class="leg-row">' +
-        '<div class="leg-team">'+crestHtml(teamA||"?",26)+'<span>'+esc(teamA?teamA.name:"TBD")+'</span></div>' +
+        '<div class="leg-team">'+crestHtml(teamA||"?",26)+'<span>'+esc(teamA?teamA.name:"À désigner")+'</span></div>' +
         scoreInputHtml("leg1-scoreA", tie.leg1.scoreA, !isAdmin) +
         '<span class="v-label">V</span>' +
         scoreInputHtml("leg1-scoreB", tie.leg1.scoreB, !isAdmin) +
-        '<div class="leg-team right"><span>'+esc(teamB?teamB.name:"TBD")+'</span>'+crestHtml(teamB||"?",26)+'</div>' +
+        '<div class="leg-team right"><span>'+esc(teamB?teamB.name:"À désigner")+'</span>'+crestHtml(teamB||"?",26)+'</div>' +
       '</div></div>')
-    : ('<div style="margin-bottom:10px"><div class="leg-label first">FIRST LEG</div>' +
+    : ('<div style="margin-bottom:10px"><div class="leg-label first">ALLER</div>' +
       '<div class="leg-row">' +
-        '<div class="leg-team">'+crestHtml(teamA||"?",26)+'<span>'+esc(teamA?teamA.name:"TBD")+'</span></div>' +
+        '<div class="leg-team">'+crestHtml(teamA||"?",26)+'<span>'+esc(teamA?teamA.name:"À désigner")+'</span></div>' +
         scoreInputHtml("leg1-scoreA", tie.leg1.scoreA, !isAdmin) +
         '<span class="v-label">V</span>' +
         scoreInputHtml("leg1-scoreB", tie.leg1.scoreB, !isAdmin) +
-        '<div class="leg-team right"><span>'+esc(teamB?teamB.name:"TBD")+'</span>'+crestHtml(teamB||"?",26)+'</div>' +
+        '<div class="leg-team right"><span>'+esc(teamB?teamB.name:"À désigner")+'</span>'+crestHtml(teamB||"?",26)+'</div>' +
       '</div></div>' +
-      '<div style="margin-bottom:'+(needsPen?"10px":"4px")+'"><div class="leg-label second">SECOND LEG</div>' +
+      '<div style="margin-bottom:'+(needsPen?"10px":"4px")+'"><div class="leg-label second">RETOUR</div>' +
       '<div class="leg-row">' +
-        '<div class="leg-team">'+crestHtml(teamA||"?",26)+'<span>'+esc(teamA?teamA.name:"TBD")+'</span></div>' +
+        '<div class="leg-team">'+crestHtml(teamA||"?",26)+'<span>'+esc(teamA?teamA.name:"À désigner")+'</span></div>' +
         scoreInputHtml("leg2-scoreA", tie.leg2.scoreA, !isAdmin) +
         '<span class="v-label">V</span>' +
         scoreInputHtml("leg2-scoreB", tie.leg2.scoreB, !isAdmin) +
-        '<div class="leg-team right"><span>'+esc(teamB?teamB.name:"TBD")+'</span>'+crestHtml(teamB||"?",26)+'</div>' +
+        '<div class="leg-team right"><span>'+esc(teamB?teamB.name:"À désigner")+'</span>'+crestHtml(teamB||"?",26)+'</div>' +
       '</div></div>');
   div.innerHTML =
     '<div class="tie-round-label">'+esc(roundLabel)+'</div>' +
@@ -1449,12 +1480,12 @@ function renderTieCard(tie, roundLabel) {
     ) : "") +
     legsBlockHtml +
     (needsPen ? (
-      '<div class="pen-block"><div class="pen-label">PENALTY SHOOTOUT</div>' +
-      '<div class="pen-row">' + scoreInputHtml("pen-scoreA", tie.penalties.scoreA, !isAdmin) + '<span class="v-label">PENS</span>' + scoreInputHtml("pen-scoreB", tie.penalties.scoreB, !isAdmin) + '</div></div>'
+      '<div class="pen-block"><div class="pen-label">TIRS AU BUT</div>' +
+      '<div class="pen-row">' + scoreInputHtml("pen-scoreA", tie.penalties.scoreA, !isAdmin) + '<span class="v-label">TAB</span>' + scoreInputHtml("pen-scoreB", tie.penalties.scoreB, !isAdmin) + '</div></div>'
     ) : "") +
     (agg ? (
-      '<div class="tie-agg">'+(tie.isSingleMatch ? "Score" : "Aggregate")+': <b>'+agg.aggA+' \u2013 '+agg.aggB+'</b>' +
-      (winnerId && findTeam(winnerId) ? '<div class="tie-winner">'+esc(findTeam(winnerId).name)+(roundLabel === "Final" ? ' wins' : ' qualifies')+'</div>' : '') +
+      '<div class="tie-agg">'+(tie.isSingleMatch ? "Score" : "Cumul")+': <b>'+agg.aggA+' \u2013 '+agg.aggB+'</b>' +
+      (winnerId && findTeam(winnerId) ? '<div class="tie-winner">'+esc(findTeam(winnerId).name)+(roundLabel === "Finale" ? ' gagne la finale' : ' qualifié')+'</div>' : '') +
       '</div>'
     ) : "");
 
@@ -1497,13 +1528,13 @@ function rerenderBracket() {
 }
 function renderBracketTab(main) {
   main.innerHTML =
-    '<div class="section-title"><span class="dot">'+icon("swords",16)+'</span>'+esc(compLabel())+' Match & Bracket</div>' +
+    '<div class="section-title"><span class="dot">'+icon("swords",16)+'</span>Tableau et scores \u00b7 '+esc(compLabel())+'</div>' +
     '<p style="color:var(--textDim);font-size:13.5px;margin-top:-8px;margin-bottom:20px">'+(canManageTeams()
-      ? 'Pick teams for each tie, then enter First Leg and Second Leg scores. If the aggregate ends level, a penalty shootout panel appears automatically. Scores entered by the Chef appear as « Score à valider » until you validate them.'
+      ? 'Choisissez les équipes de chaque confrontation, puis saisissez les scores aller et retour. En cas d\u2019égalité au cumul, la séance de tirs au but s\u2019affiche automatiquement. Les scores saisis par le Chef restent marqués « Score à valider » jusqu\u2019à votre validation.'
       : 'Saisissez les scores des matchs. Ils restent marqués « Score à valider » jusqu’à la validation du Directeur des opérations sportives.')+'</p>' +
     '<div class="bracket-scroll" id="bracket-scroll"></div>';
   const scroll = document.getElementById("bracket-scroll");
-  const rounds = [["round16","Round of 16"],["qf","Quarter-Finals"],["sf","Semi-Finals"],["final","Final"]];
+  const rounds = [["round16","Huitièmes de finale"],["qf","Quarts de finale"],["sf","Demi-finales"],["final","Finale"]];
   rounds.forEach(([key,label]) => {
     const col = document.createElement("div");
     col.className = "round-col";
@@ -1561,7 +1592,7 @@ function bindVbInputs(container) {
 function trophySlotHtml(x, y) {
   const trophy = cur().trophyLogo;
   const inner = trophy ? '<img src="'+trophy+'"/>' : icon("trophy", 26, "var(--textDim)");
-  return '<div class="vb-trophy-slot'+(canManageTeams()?" editable":"")+'" id="trophy-upload-slot" style="left:'+x+'px;top:'+y+'px" title="'+(canManageTeams()?"Upload "+compLabel()+" trophy image":"")+'">'+inner+
+  return '<div class="vb-trophy-slot'+(canManageTeams()?" editable":"")+'" id="trophy-upload-slot" style="left:'+x+'px;top:'+y+'px" title="'+(canManageTeams()?"Changer l'image du trophée "+compLabel():"")+'">'+inner+
     (canManageTeams() ? '<input type="file" id="trophy-upload-input" accept="image/*" style="display:none"/>' : '') +
     '</div>';
 }
@@ -1691,7 +1722,7 @@ function renderVisualBracket(container) {
 function renderManageTeamsTab(main) {
   if (!state.managePlayersTeamId && cur().teams.length) state.managePlayersTeamId = cur().teams[0].id;
   main.innerHTML =
-    '<div class="section-title"><span class="dot">'+icon("users",16)+'</span>Manage '+esc(compLabel())+' Teams</div>' +
+    '<div class="section-title"><span class="dot">'+icon("users",16)+'</span>Équipes et joueurs \u00b7 '+esc(compLabel())+'</div>' +
     (cur().teams.length === 0 && canManageTeams() ? (
       '<div class="setup-panel">' +
       '<h3>Aucune équipe pour le moment</h3>' +
@@ -1700,21 +1731,21 @@ function renderManageTeamsTab(main) {
       '</div>'
     ) : "") +
     (canManageTeams() ? '<div class="panel">' +
-    '<h3>Add or remove teams</h3>' +
-    '<p class="desc">Currently '+cur().teams.length+' teams registered. Adding a team creates it with 16 blank roster spots ready to edit. The abbreviation (min. 5 characters) is shown under the team name wherever teams are listed.</p>' +
-    '<div class="field-row"><input type="text" id="new-team-name" placeholder="Team name"/><input type="text" id="new-team-inst" placeholder="Institution (optional)"/><input type="text" id="new-team-abbr" placeholder="Abbreviation (min. 5 chars)" maxlength="12"/><button class="btn btn-primary" id="add-team-btn">'+icon("plus",15)+' Add team</button></div>' +
+    '<h3>Ajouter ou retirer des équipes</h3>' +
+    '<p class="desc">Actuellement '+cur().teams.length+' équipe(s) enregistrée(s). Une nouvelle équipe est créée avec 16 places de joueurs à compléter. L\u2019abréviation (5 caractères minimum) s\u2019affiche sous le nom de l\u2019équipe.</p>' +
+    '<div class="field-row"><input type="text" id="new-team-name" placeholder="Nom de l\u2019équipe"/><input type="text" id="new-team-inst" placeholder="Établissement (facultatif)"/><input type="text" id="new-team-abbr" placeholder="Abréviation (5 caractères min.)" maxlength="12"/><button class="btn btn-primary" id="add-team-btn">'+icon("plus",15)+' Ajouter l\u2019équipe</button></div>' +
     '<div class="manage-list" id="manage-list"></div>' +
     '</div>' : '') +
     '<div class="panel">' +
-    '<h3>Manage players</h3>' +
-    '<p class="desc">Pick a team, then add players with a name, jersey number, and position.</p>' +
+    '<h3>Gérer les joueurs</h3>' +
+    '<p class="desc">Choisissez une équipe, puis ajoutez ses joueurs : nom, numéro de maillot et poste.</p>' +
     '<div class="field-row"><select id="mp-team-select" style="flex:1 1 220px"></select></div>' +
     '<div class="field-row">' +
-      '<input type="text" id="mp-first" placeholder="First name"/>' +
-      '<input type="text" id="mp-last" placeholder="Last name"/>' +
-      '<input type="number" id="mp-number" placeholder="Jersey #" style="flex:0 0 90px"/>' +
-      '<select id="mp-position" style="flex:0 0 150px">' + POSITIONS.map(p => '<option value="'+p+'">'+p+'</option>').join("") + '</select>' +
-      '<button class="btn btn-primary" id="mp-add-btn">'+icon("plus",15)+' Add player</button>' +
+      '<input type="text" id="mp-first" placeholder="Prénom"/>' +
+      '<input type="text" id="mp-last" placeholder="Nom"/>' +
+      '<input type="number" id="mp-number" placeholder="N° maillot" style="flex:0 0 90px"/>' +
+      '<select id="mp-position" style="flex:0 0 150px">' + POSITIONS.map(p => '<option value="'+p+'">'+esc(posLabel(p))+'</option>').join("") + '</select>' +
+      '<button class="btn btn-primary" id="mp-add-btn">'+icon("plus",15)+' Ajouter le joueur</button>' +
     '</div>' +
     '<div class="manage-list" id="mp-player-list" style="max-height:320px"></div>' +
     '</div>';
@@ -1766,11 +1797,11 @@ function renderManageTeamsTab(main) {
   const selectedTeam = findTeam(state.managePlayersTeamId);
   const playerList = document.getElementById("mp-player-list");
   if (selectedTeam) {
-    if (selectedTeam.players.length === 0) playerList.innerHTML = '<p style="color:var(--textDim);font-size:13px">No players yet on '+esc(selectedTeam.name)+'.</p>';
+    if (selectedTeam.players.length === 0) playerList.innerHTML = '<p style="color:var(--textDim);font-size:13px">Aucun joueur pour '+esc(selectedTeam.name)+'.</p>';
     selectedTeam.players.forEach(p => {
       const row = document.createElement("div");
       row.className = "manage-row";
-      row.innerHTML = '<div class="left"><div class="player-num" style="width:28px;height:28px;font-size:11px">'+p.number+'</div><span>'+esc(p.firstName)+' '+esc(p.lastName)+' <span style="color:var(--textDim);font-weight:600">('+esc(p.position)+')</span></span></div>'+(canManageTeams() ? '<button class="icon-btn danger" data-id="'+p.id+'">'+icon("trash",15)+'</button>' : '');
+      row.innerHTML = '<div class="left"><div class="player-num" style="width:28px;height:28px;font-size:11px">'+p.number+'</div><span>'+esc(p.firstName)+' '+esc(p.lastName)+' <span style="color:var(--textDim);font-weight:600">('+esc(posLabel(p.position))+')</span></span></div>'+(canManageTeams() ? '<button class="icon-btn danger" data-id="'+p.id+'">'+icon("trash",15)+'</button>' : '');
       const delP = row.querySelector("button");
       if (delP) delP.onclick = async () => {
         const ok = await run(db.deletePlayer(p.id), "Joueur non supprimé");
@@ -1842,16 +1873,16 @@ async function seedDemoTeams() {
 function renderSlidersTab(main) {
   const atLimit = cur().sliders.length >= 5;
   main.innerHTML =
-    '<div class="section-title"><span class="dot">'+icon("image",16)+'</span>Manage '+esc(compLabel())+' Sliders</div>' +
+    '<div class="section-title"><span class="dot">'+icon("image",16)+'</span>Slider de l\u2019accueil \u00b7 '+esc(compLabel())+'</div>' +
     '<div class="panel">' +
-    '<h3>Homepage slider images</h3>' +
-    '<p class="desc">Upload up to 5 images (16:9 recommended) from your gallery to feature in the public homepage slider for '+esc(compLabel())+'. ('+cur().sliders.length+'/5 used)</p>' +
-    '<div class="field-row"><input type="text" id="slide-caption" placeholder="Caption (optional)" '+(atLimit?"disabled":"")+'/><button class="btn btn-primary" id="upload-btn" '+(atLimit?"disabled":"")+'>'+icon("image",15)+' Upload image</button><input type="file" id="slide-file" accept="image/*" style="display:none"/></div>' +
-    (atLimit ? '<p style="color:var(--accent);font-size:12.5px;margin:-8px 0 14px">Limit reached \u2014 remove an image below to add a new one.</p>' : '') +
+    '<h3>Images du slider de l\u2019accueil</h3>' +
+    '<p class="desc">Jusqu\u2019à 5 images (format 16:9 conseillé, recadrage automatique) pour le slider de l\u2019accueil '+esc(compLabel())+'. ('+cur().sliders.length+'/5 utilisées)</p>' +
+    '<div class="field-row"><input type="text" id="slide-caption" placeholder="Légende (facultatif)" '+(atLimit?"disabled":"")+'/><button class="btn btn-primary" id="upload-btn" '+(atLimit?"disabled":"")+'>'+icon("image",15)+' Ajouter une image</button><input type="file" id="slide-file" accept="image/*" style="display:none"/></div>' +
+    (atLimit ? '<p style="color:var(--accent);font-size:12.5px;margin:-8px 0 14px">Limite atteinte \u2014 retirez une image pour en ajouter une nouvelle.</p>' : '') +
     '<div class="slider-grid" id="slider-grid"></div>' +
     '</div>';
   const grid = document.getElementById("slider-grid");
-  if (cur().sliders.length === 0) grid.innerHTML = '<p style="color:var(--textDim);font-size:13px;grid-column:1/-1">No images uploaded yet.</p>';
+  if (cur().sliders.length === 0) grid.innerHTML = '<p style="color:var(--textDim);font-size:13px;grid-column:1/-1">Aucune image pour le moment.</p>';
   cur().sliders.forEach(s => {
     const div = document.createElement("div");
     div.className = "slider-thumb";
@@ -1902,51 +1933,51 @@ function bindSocialFields() {
 function socialFieldHtml(key, label, value) {
   return '<div class="field-row" style="align-items:center">' +
     '<div class="social-circle" style="flex-shrink:0">'+icon(key,17)+'</div>' +
-    '<input type="text" id="social-input-'+key+'" placeholder="'+label+' URL" value="'+esc(value)+'" style="flex:1"/>' +
+    '<input type="text" id="social-input-'+key+'" placeholder="Lien '+label+'" value="'+esc(value)+'" style="flex:1"/>' +
     '<button class="btn btn-subtle btn-sm" id="save-social-'+key+'">'+icon("check",14)+'</button>' +
     '</div>';
 }
 function renderSettingsTab(main) {
   main.innerHTML =
-    '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Settings</div>' +
+    '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Réglages</div>' +
 
     '<div class="panel">' +
-    '<h3>Organization branding</h3>' +
-    '<p class="desc">This logo and the "National Sports Association" title are shared across both High School and University \u2014 they never change when switching competitions.</p>' +
+    '<h3>Identité de la NSA</h3>' +
+    '<p class="desc">Le logo et le titre « National Sports Association » sont communs aux deux compétitions.</p>' +
     '<div style="display:flex;align-items:center;gap:14px">' +
       '<div class="brand-logo-upload editable" id="settings-logo-upload" style="margin:0">' + (state.orgLogo ? '<img src="'+state.orgLogo+'"/>' : icon("shield",26,"var(--textDim)")) + '</div>' +
       '<input type="file" id="settings-logo-input" accept="image/*" style="display:none"/>' +
-      '<button class="btn btn-subtle" id="settings-logo-btn">'+icon("camera",14)+' Change logo</button>' +
+      '<button class="btn btn-subtle" id="settings-logo-btn">'+icon("camera",14)+' Changer le logo</button>' +
     '</div>' +
     '</div>' +
 
     '<div class="panel">' +
-    '<h3>Goals icon</h3>' +
-    '<p class="desc">Shown next to each player\'s goal count on the Top Scorers page. Shared across both High School and University \u2014 upload once and it applies everywhere.</p>' +
+    '<h3>Icône des buts</h3>' +
+    '<p class="desc">Affichée à côté du nombre de buts sur la page des buteurs, pour les deux compétitions.</p>' +
     '<div style="display:flex;align-items:center;gap:14px">' +
       '<div class="brand-logo-upload editable" id="settings-ball-upload" style="margin:0;border-radius:50%">' + (state.ballIcon ? '<img src="'+state.ballIcon+'"/>' : soccerBallIcon(36)) + '</div>' +
       '<input type="file" id="settings-ball-input" accept="image/*" style="display:none"/>' +
-      '<button class="btn btn-subtle" id="settings-ball-btn">'+icon("camera",14)+' Change ball icon</button>' +
+      '<button class="btn btn-subtle" id="settings-ball-btn">'+icon("camera",14)+' Changer l\u2019icône</button>' +
     '</div>' +
     '</div>' +
 
     '<div class="panel">' +
-    '<h3>Competition edition names</h3>' +
-    '<p class="desc">Shown just below the NSA title. This is the only branding element that differs between competitions.</p>' +
-    '<div style="margin-bottom:12px"><label style="font-size:12px;color:var(--textDim);display:block;margin-bottom:6px">High School edition name</label><input type="text" id="edition-hs" value="'+esc(state.editions.HIGH_SCHOOL)+'" style="width:100%"/></div>' +
-    '<div style="margin-bottom:14px"><label style="font-size:12px;color:var(--textDim);display:block;margin-bottom:6px">University edition name</label><input type="text" id="edition-uni" value="'+esc(state.editions.UNIVERSITY)+'" style="width:100%"/></div>' +
-    '<button class="btn btn-primary btn-sm" id="save-editions">'+icon("check",14)+' Save edition names</button>' +
+    '<h3>Nom de l\u2019édition</h3>' +
+    '<p class="desc">Affiché sous le titre NSA, différent pour chaque compétition (ex. « Kin Premier Cup 2026 »).</p>' +
+    '<div style="margin-bottom:12px"><label style="font-size:12px;color:var(--textDim);display:block;margin-bottom:6px">Édition High School</label><input type="text" id="edition-hs" value="'+esc(state.editions.HIGH_SCHOOL)+'" style="width:100%"/></div>' +
+    '<div style="margin-bottom:14px"><label style="font-size:12px;color:var(--textDim);display:block;margin-bottom:6px">Édition University</label><input type="text" id="edition-uni" value="'+esc(state.editions.UNIVERSITY)+'" style="width:100%"/></div>' +
+    '<button class="btn btn-primary btn-sm" id="save-editions">'+icon("check",14)+' Enregistrer</button>' +
     '</div>' +
 
     '<div class="panel">' +
-    '<h3>Venue address</h3>' +
-    '<p class="desc">Shown in the site footer. Shared across both competitions.</p>' +
-    '<div class="field-row"><input type="text" id="settings-address" value="'+esc(state.footer.address)+'" style="flex:1"/><button class="btn btn-primary btn-sm" id="save-address">'+icon("check",14)+' Save</button></div>' +
+    '<h3>Adresse</h3>' +
+    '<p class="desc">Affichée en bas du site et sur la page Contact.</p>' +
+    '<div class="field-row"><input type="text" id="settings-address" value="'+esc(state.footer.address)+'" style="flex:1"/><button class="btn btn-primary btn-sm" id="save-address">'+icon("check",14)+' Enregistrer</button></div>' +
     '</div>' +
 
     '<div class="panel">' +
-    '<h3>Social media links</h3>' +
-    '<p class="desc">Paste the URL of each official page. Icons only appear on the public footer once a URL is set. Shared across both competitions.</p>' +
+    '<h3>Réseaux sociaux</h3>' +
+    '<p class="desc">Collez l\u2019adresse de chaque page officielle. L\u2019icône apparaît en bas du site dès qu\u2019un lien est renseigné.</p>' +
     SOCIALS.map(sn => socialFieldHtml(sn[0], sn[1], state.footer.social[sn[0]] || "")).join("") +
     '</div>' +
 
