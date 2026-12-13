@@ -157,6 +157,9 @@ function canTab(key) {
   const t = STAFF_TABS.find(x => x[0] === key);
   return t ? t[2]() : true;
 }
+/* Le Directeur sportif gère les équipes, le tableau et valide les scores ;
+   le Chef saisit les scores, les joueurs, les buteurs et les passeurs. */
+function canManageTeams() { return can("dir_sport"); }
 /* Met à jour les droits après connexion / déconnexion. */
 function applyStaff(profile) {
   state.staff = profile;
@@ -209,6 +212,7 @@ const db = {
         leg2: { scoreA: r.leg2_a, scoreB: r.leg2_b },
         penalties: { scoreA: r.pen_a, scoreB: r.pen_b },
         isSingleMatch: r.is_single_match,
+        validated: r.validated !== false,
       });
     });
     COMPS.forEach(c => {
@@ -273,6 +277,8 @@ const db = {
     });
     return sb.from("ties").upsert(rows);
   },
+
+  validateTie(id) { return sb.from("ties").update({ validated: true }).eq("id", id); },
 
   /* --- carrousel --- */
   insertSlider(slide, competition, sortOrder) {
@@ -809,12 +815,13 @@ function renderTopScorers(teams, container, editable) {
         '<div class="scorer-goals"><div class="n" style="display:flex;align-items:center;gap:8px;justify-content:flex-end">'+soccerBallIcon(28)+p.goals+'</div><div class="label">GOALS</div></div>' +
         (editable ? (
           '<span class="icon-btn" id="edit-sc-'+p.id+'" style="cursor:pointer;margin-left:8px">'+icon("edit",14)+'</span>' +
-          '<span class="icon-btn danger" id="del-sc-'+p.id+'" style="cursor:pointer;margin-left:6px">'+icon("trash",14)+'</span>'
+          (canManageTeams() ? '<span class="icon-btn danger" id="del-sc-'+p.id+'" style="cursor:pointer;margin-left:6px">'+icon("trash",14)+'</span>' : '')
         ) : "");
       container.appendChild(row);
       if (editable) {
         row.querySelector("#edit-sc-"+p.id).onclick = () => { editingScorerId = p.id; renderTopScorers(teams, container, editable); };
-        row.querySelector("#del-sc-"+p.id).onclick = async () => {
+        const delsc = row.querySelector("#del-sc-"+p.id);
+        if (delsc) delsc.onclick = async () => {
           const team = findTeam(p.teamId);
           const ok = await run(db.deletePlayer(p.id), "Joueur non supprimé");
           if (!ok) return;
@@ -849,18 +856,18 @@ function renderTeamDetail(main, team) {
   head.className = "team-detail-head";
   const nameHtml = state.editingTeamName
     ? '<div style="display:flex;gap:8px"><input type="text" id="team-name-input" value="'+esc(team.name)+'"/><button class="btn btn-primary btn-sm" id="save-team-name">'+icon("check",15)+'</button></div>'
-    : '<h2>'+esc(team.name)+' '+(state.isAdmin ? '<span class="icon-btn" id="edit-team-name" style="cursor:pointer">'+icon("edit",15)+'</span>' : '')+'</h2>';
-  const crestBlock = state.isAdmin
+    : '<h2>'+esc(team.name)+' '+(canManageTeams() ? '<span class="icon-btn" id="edit-team-name" style="cursor:pointer">'+icon("edit",15)+'</span>' : '')+'</h2>';
+  const crestBlock = canManageTeams()
     ? '<div style="position:relative;cursor:pointer" id="team-logo-upload" title="Upload team logo">'+crestHtml(team,64)+'<div style="position:absolute;bottom:-4px;right:-4px;width:22px;height:22px;border-radius:50%;background:var(--primary);display:flex;align-items:center;justify-content:center;border:2px solid var(--bg)">'+icon("camera",11,"#fff")+'</div><input type="file" id="team-logo-input" accept="image/*" style="display:none"/></div>'
     : crestHtml(team,64);
-  const abbrHtml = state.isAdmin
+  const abbrHtml = canManageTeams()
     ? (state.editingTeamAbbr
         ? '<div style="display:flex;gap:6px;margin-top:6px"><input type="text" id="team-abbr-input" value="'+esc(team.abbreviation||'')+'" maxlength="12" style="width:140px;padding:5px 8px;font-size:12.5px"/><button class="btn btn-primary btn-sm" id="save-team-abbr">'+icon("check",13)+'</button></div>'
         : '<p style="color:var(--textDim);margin:4px 0 0;display:flex;align-items:center;gap:6px">'+esc(team.abbreviation||"No abbreviation set")+' <span class="icon-btn" id="edit-team-abbr" style="cursor:pointer">'+icon("edit",12)+'</span></p>')
     : '';
   head.innerHTML = crestBlock +
     '<div style="flex:1;min-width:200px">'+nameHtml+abbrHtml+'</div>' +
-    (state.isAdmin ? '<button class="btn btn-danger" id="delete-team">'+icon("trash",15)+' Remove team</button>' : '');
+    (canManageTeams() ? '<button class="btn btn-danger" id="delete-team">'+icon("trash",15)+' Remove team</button>' : '');
   wrap.appendChild(head);
 
   const grid = document.createElement("div");
@@ -921,11 +928,11 @@ function renderTeamDetail(main, team) {
       state.editingTeamName = false;
       renderAll();
     };
-  } else if (state.isAdmin) {
+  } else if (canManageTeams()) {
     const editBtn = document.getElementById("edit-team-name");
     if (editBtn) editBtn.onclick = () => { state.editingTeamName = true; renderAll(); };
   }
-  if (state.isAdmin) {
+  if (canManageTeams()) {
     if (state.editingTeamAbbr) {
       const saveAbbrBtn = document.getElementById("save-team-abbr");
       if (saveAbbrBtn) saveAbbrBtn.onclick = async () => {
@@ -941,7 +948,7 @@ function renderTeamDetail(main, team) {
       if (editAbbrBtn) editAbbrBtn.onclick = () => { state.editingTeamAbbr = true; renderAll(); };
     }
   }
-  if (state.isAdmin) {
+  if (canManageTeams()) {
     const delBtn = document.getElementById("delete-team");
     if (delBtn) delBtn.onclick = async () => {
       if (!confirm("Supprimer définitivement " + team.name + " et tous ses joueurs ?")) return;
@@ -1100,12 +1107,13 @@ function renderTopAssists(teams, container, editable) {
         '<div class="scorer-goals"><div class="n" style="display:flex;align-items:center;gap:8px;justify-content:flex-end">'+soccerBallIcon(28)+p.assists+'</div><div class="label">ASSISTS</div></div>' +
         (editable ? (
           '<span class="icon-btn" id="edit-as-'+p.id+'" style="cursor:pointer;margin-left:8px">'+icon("edit",14)+'</span>' +
-          '<span class="icon-btn danger" id="del-as-'+p.id+'" style="cursor:pointer;margin-left:6px">'+icon("trash",14)+'</span>'
+          (canManageTeams() ? '<span class="icon-btn danger" id="del-as-'+p.id+'" style="cursor:pointer;margin-left:6px">'+icon("trash",14)+'</span>' : '')
         ) : "");
       container.appendChild(row);
       if (editable) {
         row.querySelector("#edit-as-"+p.id).onclick = () => { editingAssisterId = p.id; renderTopAssists(teams, container, editable); };
-        row.querySelector("#del-as-"+p.id).onclick = async () => {
+        const delas = row.querySelector("#del-as-"+p.id);
+        if (delas) delas.onclick = async () => {
           const team = findTeam(p.teamId);
           const ok = await run(db.deletePlayer(p.id), "Joueur non supprimé");
           if (!ok) return;
@@ -1161,9 +1169,13 @@ function renderTieCard(tie, roundLabel) {
       '</div></div>');
   div.innerHTML =
     '<div class="tie-round-label">'+esc(roundLabel)+'</div>' +
-    (isAdmin ? (
+    (canManageTeams() ? (
       '<select class="tie-select" data-role="teamA">'+teamOptionsHtml(tie.teamAId)+'</select>' +
       '<select class="tie-select" data-role="teamB">'+teamOptionsHtml(tie.teamBId)+'</select>'
+    ) : "") +
+    (isAdmin && !tie.validated ? (
+      '<div class="tie-pending">'+icon("check",13)+' Score à valider' +
+      (canManageTeams() ? ' <button class="btn btn-primary btn-sm" data-role="validate">Valider</button>' : ' par le Directeur') + '</div>'
     ) : "") +
     legsBlockHtml +
     (needsPen ? (
@@ -1177,9 +1189,23 @@ function renderTieCard(tie, roundLabel) {
     ) : "");
 
   if (isAdmin) {
-    const setAndSave = (fn) => { fn(); advanceWinners(); queueBracketSave(state.competition); rerenderBracket(); };
-    div.querySelector('[data-role="teamA"]').onchange = (e) => setAndSave(() => { tie.teamAId = e.target.value || null; });
-    div.querySelector('[data-role="teamB"]').onchange = (e) => setAndSave(() => { tie.teamBId = e.target.value || null; });
+    const setAndSave = (fn) => {
+      fn();
+      if (!canManageTeams()) tie.validated = false;  /* score du Chef : à valider */
+      advanceWinners(); queueBracketSave(state.competition); rerenderBracket();
+    };
+    const selA = div.querySelector('[data-role="teamA"]');
+    const selB = div.querySelector('[data-role="teamB"]');
+    if (selA) selA.onchange = (e) => setAndSave(() => { tie.teamAId = e.target.value || null; });
+    if (selB) selB.onchange = (e) => setAndSave(() => { tie.teamBId = e.target.value || null; });
+    const valBtn = div.querySelector('[data-role="validate"]');
+    if (valBtn) valBtn.onclick = async () => {
+      const ok = await run(db.validateTie(tie.id), "Score non validé");
+      if (!ok) return;
+      tie.validated = true;
+      toast("Score validé", "success");
+      rerenderBracket();
+    };
     div.querySelector('[data-id="leg1-scoreA"]').oninput = (e) => setAndSave(() => { tie.leg1.scoreA = num(e.target.value); });
     div.querySelector('[data-id="leg1-scoreB"]').oninput = (e) => setAndSave(() => { tie.leg1.scoreB = num(e.target.value); });
     const leg2A = div.querySelector('[data-id="leg2-scoreA"]');
@@ -1202,7 +1228,9 @@ function rerenderBracket() {
 function renderBracketTab(main) {
   main.innerHTML =
     '<div class="section-title"><span class="dot">'+icon("swords",16)+'</span>'+esc(compLabel())+' Match & Bracket</div>' +
-    '<p style="color:var(--textDim);font-size:13.5px;margin-top:-8px;margin-bottom:20px">Pick teams for each tie, then enter First Leg and Second Leg scores. If the aggregate ends level, a penalty shootout panel appears automatically.</p>' +
+    '<p style="color:var(--textDim);font-size:13.5px;margin-top:-8px;margin-bottom:20px">'+(canManageTeams()
+      ? 'Pick teams for each tie, then enter First Leg and Second Leg scores. If the aggregate ends level, a penalty shootout panel appears automatically. Scores entered by the Chef appear as « Score à valider » until you validate them.'
+      : 'Saisissez les scores des matchs. Ils restent marqués « Score à valider » jusqu’à la validation du Directeur des opérations sportives.')+'</p>' +
     '<div class="bracket-scroll" id="bracket-scroll"></div>';
   const scroll = document.getElementById("bracket-scroll");
   const rounds = [["round16","Round of 16"],["qf","Quarter-Finals"],["sf","Semi-Finals"],["final","Final"]];
@@ -1251,6 +1279,7 @@ function bindVbInputs(container) {
       const val = num(e.target.value);
       if (legKey === "pen") tie.penalties[side] = val;
       else tie[legKey][side] = val;
+      if (!canManageTeams()) tie.validated = false;  /* score du Chef : à valider */
       advanceWinners();
       queueBracketSave(state.competition);
       const f = captureFocus();
@@ -1262,8 +1291,8 @@ function bindVbInputs(container) {
 function trophySlotHtml(x, y) {
   const trophy = cur().trophyLogo;
   const inner = trophy ? '<img src="'+trophy+'"/>' : icon("trophy", 26, "var(--textDim)");
-  return '<div class="vb-trophy-slot'+(state.isAdmin?" editable":"")+'" id="trophy-upload-slot" style="left:'+x+'px;top:'+y+'px" title="'+(state.isAdmin?"Upload "+compLabel()+" trophy image":"")+'">'+inner+
-    (state.isAdmin ? '<input type="file" id="trophy-upload-input" accept="image/*" style="display:none"/>' : '') +
+  return '<div class="vb-trophy-slot'+(canManageTeams()?" editable":"")+'" id="trophy-upload-slot" style="left:'+x+'px;top:'+y+'px" title="'+(canManageTeams()?"Upload "+compLabel()+" trophy image":"")+'">'+inner+
+    (canManageTeams() ? '<input type="file" id="trophy-upload-input" accept="image/*" style="display:none"/>' : '') +
     '</div>';
 }
 
@@ -1369,7 +1398,7 @@ function renderVisualBracket(container) {
     '</div></div>';
 
   bindVbInputs(container);
-  if (state.isAdmin) {
+  if (canManageTeams()) {
     const slot = document.getElementById("trophy-upload-slot");
     const input = document.getElementById("trophy-upload-input");
     if (slot && input) {
@@ -1393,19 +1422,19 @@ function renderManageTeamsTab(main) {
   if (!state.managePlayersTeamId && cur().teams.length) state.managePlayersTeamId = cur().teams[0].id;
   main.innerHTML =
     '<div class="section-title"><span class="dot">'+icon("users",16)+'</span>Manage '+esc(compLabel())+' Teams</div>' +
-    (cur().teams.length === 0 ? (
+    (cur().teams.length === 0 && canManageTeams() ? (
       '<div class="setup-panel">' +
       '<h3>Aucune équipe pour le moment</h3>' +
       '<p class="desc">Ajoutez vos équipes une par une ci-dessous, ou partez des 16 équipes de démonstration du prototype (vous pourrez les renommer ou les supprimer ensuite).</p>' +
       '<button class="btn btn-primary" id="seed-demo-btn">'+icon("plus",15)+' Générer 16 équipes de démonstration</button>' +
       '</div>'
     ) : "") +
-    '<div class="panel">' +
+    (canManageTeams() ? '<div class="panel">' +
     '<h3>Add or remove teams</h3>' +
     '<p class="desc">Currently '+cur().teams.length+' teams registered. Adding a team creates it with 16 blank roster spots ready to edit. The abbreviation (min. 5 characters) is shown under the team name wherever teams are listed.</p>' +
     '<div class="field-row"><input type="text" id="new-team-name" placeholder="Team name"/><input type="text" id="new-team-inst" placeholder="Institution (optional)"/><input type="text" id="new-team-abbr" placeholder="Abbreviation (min. 5 chars)" maxlength="12"/><button class="btn btn-primary" id="add-team-btn">'+icon("plus",15)+' Add team</button></div>' +
     '<div class="manage-list" id="manage-list"></div>' +
-    '</div>' +
+    '</div>' : '') +
     '<div class="panel">' +
     '<h3>Manage players</h3>' +
     '<p class="desc">Pick a team, then add players with a name, jersey number, and position.</p>' +
@@ -1424,7 +1453,7 @@ function renderManageTeamsTab(main) {
   if (seedBtn) seedBtn.onclick = () => seedDemoTeams();
 
   const list = document.getElementById("manage-list");
-  cur().teams.forEach(t => {
+  if (list) cur().teams.forEach(t => {
     const row = document.createElement("div");
     row.className = "manage-row";
     row.innerHTML = '<div class="left">'+crestHtml(t,28)+'<span>'+esc(t.name)+(t.abbreviation ? ' <span style="color:var(--textDim);font-weight:600">('+esc(t.abbreviation)+')</span>' : '')+'</span></div><button class="icon-btn danger" data-id="'+t.id+'">'+icon("trash",15)+'</button>';
@@ -1440,7 +1469,8 @@ function renderManageTeamsTab(main) {
     list.appendChild(row);
   });
 
-  document.getElementById("add-team-btn").onclick = async () => {
+  const addTeamBtn = document.getElementById("add-team-btn");
+  if (addTeamBtn) addTeamBtn.onclick = async () => {
     const name = document.getElementById("new-team-name").value.trim();
     const inst = document.getElementById("new-team-inst").value.trim();
     const abbr = document.getElementById("new-team-abbr").value.trim().toUpperCase();
@@ -1470,8 +1500,9 @@ function renderManageTeamsTab(main) {
     selectedTeam.players.forEach(p => {
       const row = document.createElement("div");
       row.className = "manage-row";
-      row.innerHTML = '<div class="left"><div class="player-num" style="width:28px;height:28px;font-size:11px">'+p.number+'</div><span>'+esc(p.firstName)+' '+esc(p.lastName)+' <span style="color:var(--textDim);font-weight:600">('+esc(p.position)+')</span></span></div><button class="icon-btn danger" data-id="'+p.id+'">'+icon("trash",15)+'</button>';
-      row.querySelector("button").onclick = async () => {
+      row.innerHTML = '<div class="left"><div class="player-num" style="width:28px;height:28px;font-size:11px">'+p.number+'</div><span>'+esc(p.firstName)+' '+esc(p.lastName)+' <span style="color:var(--textDim);font-weight:600">('+esc(p.position)+')</span></span></div>'+(canManageTeams() ? '<button class="icon-btn danger" data-id="'+p.id+'">'+icon("trash",15)+'</button>' : '');
+      const delP = row.querySelector("button");
+      if (delP) delP.onclick = async () => {
         const ok = await run(db.deletePlayer(p.id), "Joueur non supprimé");
         if (!ok) return;
         selectedTeam.players = selectedTeam.players.filter(x => x.id !== p.id);
@@ -1715,8 +1746,6 @@ const TAB_HELP = {
 const COMING_SOON = {
   coordination:    ["Messages du formulaire de contact", "Annonces internes aux cadres"],
   drh:             ["Page publique « Notre équipe »"],
-  dir_sport:       ["Validation des scores saisis par le Chef"],
-  chef_sport:      ["Scores envoyés au Directeur pour validation"],
   dir_logistique:  ["Calendrier des matchs (dates, heures, terrains)", "Suivi du matériel"],
   dir_partenariat: ["Page Partenaires et suivi des contrats"],
   ambassadrice:    ["Actualités du site", "Réseaux sociaux"],
@@ -1727,10 +1756,11 @@ function renderDashboardTab(main) {
   const tabs = STAFF_TABS.filter(t => t[0] !== "dashboard" && t[2]());
   const teams = COMPS.reduce((n, c) => n + state.data[c].teams.length, 0);
   const players = COMPS.reduce((n, c) => n + state.data[c].teams.reduce((m, t) => m + t.players.length, 0), 0);
-  let played = 0, total = 0;
+  let played = 0, total = 0, pending = 0;
   COMPS.forEach(c => ["round16","qf","sf","final"].forEach(r => state.data[c].bracket[r].forEach(tie => {
-    total++; if (tieWinnerId(tie)) played++;
+    total++; if (tieWinnerId(tie)) played++; if (!tie.validated) pending++;
   })));
+  const showPending = can("dir_sport", "chef_sport");
   const coming = POSTES_TOTAL.includes(st.poste)
     ? Object.values(COMING_SOON).reduce((a, b) => a.concat(b), [])
     : (COMING_SOON[st.poste] || []);
@@ -1743,6 +1773,7 @@ function renderDashboardTab(main) {
       '<div class="dash-stat"><b>'+teams+'</b><span>équipes</span></div>' +
       '<div class="dash-stat"><b>'+players+'</b><span>joueurs</span></div>' +
       '<div class="dash-stat"><b>'+played+' / '+total+'</b><span>confrontations terminées</span></div>' +
+      (showPending ? '<div class="dash-stat'+(pending ? ' alert' : '')+'"><b>'+pending+'</b><span>scores à valider</span></div>' : '') +
     '</div>' +
     (tabs.length ? '<h3 class="dash-sub">Vos espaces</h3><div class="dash-grid">' + tabs.map(t =>
       '<button class="dash-card" data-tab="'+t[0]+'"><b>'+esc(t[1])+'</b><span>'+esc(TAB_HELP[t[0]] || "")+'</span></button>'
