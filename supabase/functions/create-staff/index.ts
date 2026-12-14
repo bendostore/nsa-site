@@ -1,8 +1,10 @@
 // ============================================================================
 // NSA — fonction serveur « create-staff »
-// Crée le compte d'un nouveau cadre (Authentication) et sa fiche dans `staff`.
+// 1. Crée le compte d'un nouveau cadre (Authentication) et sa fiche dans `staff`.
+// 2. action « reset_password » : donne un nouveau mot de passe à un cadre.
 // Seuls le Président, le Réseau informatique et la DRH peuvent l'appeler ;
-// la DRH ne peut pas créer de Président ni de Réseau informatique.
+// la DRH ne peut ni créer ni modifier un Président ou un Réseau informatique.
+// Déployée dans Supabase sous le nom « smart-service ».
 // La clé service_role reste côté serveur : elle n'est jamais dans le site.
 // ============================================================================
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -47,6 +49,24 @@ Deno.serve(async (req) => {
 
     // 2. Ce qui est demandé
     const body = await req.json().catch(() => ({}));
+
+    // 2 bis. Nouveau mot de passe pour un cadre existant
+    if (body.action === "reset_password") {
+      const userId = String(body.user_id || "");
+      const newPassword = String(body.password || "");
+      if (!userId) return json({ error: "Cadre inconnu." }, 400);
+      if (userId === who.user.id) return json({ error: "Changez votre propre mot de passe depuis votre tableau de bord." }, 400);
+      if (newPassword.length < 8) return json({ error: "Mot de passe trop court (8 caractères minimum)." }, 400);
+      const { data: target } = await admin.from("staff").select("poste").eq("user_id", userId).maybeSingle();
+      if (!target) return json({ error: "Ce compte n'est pas un compte cadre." }, 404);
+      if (me.poste === "drh" && RESERVES.includes(target.poste)) {
+        return json({ error: "La DRH ne peut pas modifier ce compte." }, 403);
+      }
+      const { error: upErr } = await admin.auth.admin.updateUserById(userId, { password: newPassword });
+      if (upErr) return json({ error: upErr.message }, 400);
+      return json({ ok: true });
+    }
+
     const email = String(body.email || "").trim().toLowerCase();
     const password = String(body.password || "");
     const full_name = String(body.full_name || "").trim();

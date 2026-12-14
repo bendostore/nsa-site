@@ -506,7 +506,7 @@ const db = {
   /* La création d'un compte passe par la fonction serveur
      (code : supabase/functions/create-staff/index.ts), seule à pouvoir créer
      un utilisateur. Dans Supabase, elle est déployée sous le nom STAFF_FUNCTION. */
-  async createStaff(payload) {
+  async callStaffFunction(payload) {
     const { data, error } = await sb.functions.invoke(STAFF_FUNCTION, { body: payload });
     if (error) {
       let msg = error.message;
@@ -516,6 +516,11 @@ const db = {
     if (data && data.error) return { error: { message: data.error } };
     return { error: null };
   },
+  createStaff(payload) { return db.callStaffFunction(payload); },
+  /* DRH, Président, Réseau informatique : nouveau mot de passe pour un cadre. */
+  resetStaffPassword(userId, password) { return db.callStaffFunction({ action: "reset_password", user_id: userId, password }); },
+  /* Chaque cadre : changer son propre mot de passe. */
+  changeMyPassword(password) { return sb.auth.updateUser({ password }); },
 
   /* --- images --- */
   async uploadImage(file, folder) {
@@ -804,6 +809,29 @@ function renderHeader() {
   renderBrandHeader();
   renderSiteFooter();
 }
+
+/* Tableaux lisibles sur téléphone : chaque cellule reçoit le titre de sa colonne
+   (data-label) ; sous 760 px, le CSS affiche chaque ligne comme une fiche.
+   Fonctionne tout seul pour tous les tableaux, présents et futurs. */
+function labelTables(root) {
+  (root || document).querySelectorAll("table.staff-table").forEach(tbl => {
+    const heads = Array.from(tbl.querySelectorAll("thead th")).map(th => th.textContent.trim());
+    if (!heads.length) return;
+    tbl.querySelectorAll("tbody tr").forEach(tr => {
+      let col = 0;
+      Array.from(tr.children).forEach(td => {
+        if (!td.hasAttribute("data-label") && !td.hasAttribute("colspan") && heads[col]) td.setAttribute("data-label", heads[col]);
+        col += Number(td.getAttribute("colspan") || 1);
+      });
+    });
+  });
+}
+let labelQueued = false;
+new MutationObserver(() => {
+  if (labelQueued) return;
+  labelQueued = true;
+  requestAnimationFrame(() => { labelQueued = false; labelTables(document.getElementById("main")); });
+}).observe(document.documentElement, { childList: true, subtree: true });
 
 /* Menu sur téléphone : les onglets se replient derrière un bouton. */
 function closeMenu() {
@@ -3391,8 +3419,14 @@ function renderDashboardTab(main) {
 
   main.innerHTML =
     '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Tableau de bord</div>' +
-    '<div class="panel dash-hello"><h3>Bonjour'+(st.fullName ? ' '+esc(st.fullName) : '')+'</h3>' +
+    '<div class="panel dash-hello"><div class="dash-hello-row"><div><h3>Bonjour'+(st.fullName ? ' '+esc(st.fullName) : '')+'</h3>' +
       '<p class="desc">Poste : <b>'+esc(posteLabel(st.poste))+'</b>'+(adminEmail ? ' · '+esc(adminEmail) : '')+'</p></div>' +
+      '<button class="btn btn-subtle btn-sm" id="my-pass-btn" type="button">Changer mon mot de passe</button></div>' +
+      '<form id="my-pass-form" style="display:none;margin-top:14px">' +
+        '<div class="field-row" style="margin:0;align-items:center">' +
+          '<input type="password" id="my-pass-1" placeholder="Nouveau mot de passe (8 caractères min.)" autocomplete="new-password" minlength="8" required/>' +
+          '<input type="password" id="my-pass-2" placeholder="Confirmer le mot de passe" autocomplete="new-password" minlength="8" required/>' +
+          '<button class="btn btn-primary btn-sm" type="submit" id="my-pass-save">Enregistrer</button></div></form></div>' +
     '<div id="dash-inbox"></div>' +
     '<div class="dash-stats">' +
       '<div class="dash-stat"><b>'+teams+'</b><span>équipes</span></div>' +
@@ -3409,11 +3443,35 @@ function renderDashboardTab(main) {
   main.querySelectorAll(".dash-card").forEach(b => {
     b.onclick = () => { state.tab = b.dataset.tab; renderAll(); };
   });
+  const passForm = document.getElementById("my-pass-form");
+  document.getElementById("my-pass-btn").onclick = () => {
+    passForm.style.display = passForm.style.display === "none" ? "" : "none";
+    if (passForm.style.display === "") document.getElementById("my-pass-1").focus();
+  };
+  passForm.onsubmit = async (e) => {
+    e.preventDefault();
+    const p1 = document.getElementById("my-pass-1").value, p2 = document.getElementById("my-pass-2").value;
+    if (p1.length < 8) { toast("8 caractères minimum", "error"); return; }
+    if (p1 !== p2) { toast("Les deux mots de passe ne sont pas identiques", "error"); return; }
+    const btn = document.getElementById("my-pass-save"); btn.disabled = true;
+    const ok = await run(db.changeMyPassword(p1), "Mot de passe non modifié");
+    btn.disabled = false;
+    if (!ok) return;
+    passForm.reset(); passForm.style.display = "none";
+    toast("Votre mot de passe est modifié. Utilisez-le à la prochaine connexion.", "success");
+  };
   fillDashboardInbox();
 }
 
 /* ---------------- ESPACE CADRES : GESTION DES CADRES ---------------- */
 function canManageStaff() { return can("drh"); }
+/* Mot de passe provisoire lisible (sans caractères ambigus comme 0/O ou 1/l). */
+function generatePassword() {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+  const bytes = new Uint32Array(10);
+  (window.crypto || window.msCrypto).getRandomValues(bytes);
+  return Array.from(bytes, b => chars[b % chars.length]).join("");
+}
 /* Postes que le cadre connecté a le droit d'attribuer. */
 function assignablePostes() {
   return Object.keys(POSTES).filter(code => POSTES_TOTAL.includes(state.staff.poste) || !POSTES_RESERVES.includes(code));
@@ -3474,8 +3532,13 @@ async function renderStaffTab(main) {
         '<td>'+esc(r.email || "—")+'</td>' +
         '<td>'+(editable ? '<select class="st-poste">'+posteOptionsHtml(r.poste)+'</select>' : esc(posteLabel(r.poste)))+'</td>' +
         '<td><span class="st-badge'+(r.active ? ' on' : '')+'">'+(r.active ? 'Actif' : 'Désactivé')+'</span></td>' +
-        (manage ? '<td>'+(editable ? '<button class="btn btn-subtle btn-sm st-toggle">'+(r.active ? 'Désactiver' : 'Réactiver')+'</button>' : (r.user_id === myId ? '<span class="empty-note">vous</span>' : ''))+'</td>' : '') +
-        '</tr>';
+        (manage ? '<td class="eq-actions">'+(editable ? '<button class="btn btn-subtle btn-sm st-pass">Mot de passe</button><button class="btn btn-subtle btn-sm st-toggle">'+(r.active ? 'Désactiver' : 'Réactiver')+'</button>' : (r.user_id === myId ? '<span class="empty-note">vous</span>' : ''))+'</td>' : '') +
+        '</tr>' +
+        (editable ? '<tr class="st-pass-row" data-for="'+r.user_id+'" style="display:none"><td colspan="5"><div class="field-row" style="margin:0;align-items:center">' +
+          '<span class="desc" style="margin:0">Nouveau mot de passe pour <b>'+esc(r.full_name || r.email)+'</b> :</span>' +
+          '<input type="text" class="st-pass-input" placeholder="8 caractères minimum" autocomplete="new-password" style="flex:1 1 220px"/>' +
+          '<button class="btn btn-subtle btn-sm st-pass-gen" type="button">Générer</button>' +
+          '<button class="btn btn-primary btn-sm st-pass-save" type="button">Enregistrer</button></div></td></tr>' : '');
     }).join("") +
     '</tbody></table>';
 
@@ -3488,6 +3551,22 @@ async function renderStaffTab(main) {
       if (ok) toast("Poste modifié", "success");
       renderStaffTab(main);
     };
+    const passBtn = tr.querySelector(".st-pass");
+    const passRow = listEl.querySelector('tr[data-for="'+id+'"]');
+    if (passBtn && passRow) {
+      passBtn.onclick = () => { passRow.style.display = passRow.style.display === "none" ? "" : "none"; passRow.querySelector(".st-pass-input").focus(); };
+      passRow.querySelector(".st-pass-gen").onclick = () => { passRow.querySelector(".st-pass-input").value = generatePassword(); };
+      passRow.querySelector(".st-pass-save").onclick = async (e) => {
+        const pwd = passRow.querySelector(".st-pass-input").value.trim();
+        if (pwd.length < 8) { toast("Mot de passe trop court (8 caractères minimum)", "error"); return; }
+        e.target.disabled = true;
+        const ok = await run(db.resetStaffPassword(id, pwd), "Mot de passe non modifié");
+        e.target.disabled = false;
+        if (!ok) return;
+        toast("Nouveau mot de passe enregistré pour " + (row.full_name || row.email) + ". Transmettez-le-lui.", "success");
+        passRow.style.display = "none";
+      };
+    }
     const tog = tr.querySelector(".st-toggle");
     if (tog) tog.onclick = async () => {
       const ok = await run(db.updateStaff(id, { active: !row.active }), "Statut non modifié");

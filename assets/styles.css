@@ -455,3 +455,40 @@
   .site-footer .social-row { justify-content: flex-start; flex-wrap: wrap; }
   .ft-bottom { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-top: 1px solid var(--border); margin-top: 28px; padding-top: 16px; color: var(--textDim); font-size: 12.5px; }
   @media (max-width: 800px) { .ft-cols { grid-template-columns: 1fr 1fr; } .ft-brand { grid-column: 1 / -1; } }
+  /* MOT DE PASSE */
+  .dash-hello-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .st-pass-row td { background: var(--surfaceAlt); }
+  .field-row input[type=password] { flex: 1 1 220px; }
+  /* AUCUN DÉBORDEMENT SUR TÉLÉPHONE */
+  body { overflow-x: clip; }
+  main, .panel, .field-row > *, .dash-stat, .hm-stat { min-width: 0; }
+  input, select, textarea, img { max-width: 100%; }
+  .pt-head, .eq-hist-head, .eq-group-head, .section-title { flex-wrap: wrap; }
+  .eq-actions { flex-wrap: wrap; }
+  @media (max-width: 760px) {
+    .panel { padding: 16px 14px; }
+    .staff-table, .staff-table tbody, .staff-table tr, .staff-table td { display: block; width: 100%; }
+    .staff-table thead { display: none; }
+    .staff-table tr { border: 1px solid var(--border); border-radius: 12px; padding: 6px 12px; margin-bottom: 10px; background: var(--surfaceAlt); }
+    .staff-table td { border: none; padding: 7px 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: right !important; overflow-wrap: anywhere; }
+    .staff-table td[data-label]::before { content: attr(data-label); color: var(--textDim); font-size: 12px; font-weight: 700; text-align: left; flex-shrink: 0; max-width: 40%; }
+    .staff-table td:not([data-label]):not([colspan]) { justify-content: flex-end; }
+    .staff-table td[colspan] { display: block; text-align: left !important; padding: 8px 0; }
+    .staff-table td > div, .staff-table td > b { text-align: right; }
+    .staff-table select, .eq-table select, .staff-table input[type=number] { min-width: 0; width: auto; max-width: 62%; }
+    .staff-table tr.eq-form-row, .staff-table tr.eq-edit-row, .staff-table tr.st-pass-row { background: var(--surface); }
+    .dash-stats { grid-template-columns: 1fr 1fr; }
+    .dash-stat b { font-size: 20px; }
+    .section-title { font-size: 20px; }
+    .manage-row { flex-wrap: wrap; gap: 8px; }
+    .cal-teams { flex-basis: 100%; }
+  }
+  .admin-banner { flex-wrap: wrap; }
+  @media (max-width: 760px) {
+    .bracket-scroll { flex-direction: column; overflow-x: visible; }
+    .round-col { min-width: 0; }
+    .admin-banner { font-size: 12.5px; }
+  }
+  .pt-file { flex-wrap: wrap; max-width: 100%; }
+  .pt-file input[type=file] { max-width: 100%; min-width: 0; }
+  @media (max-width: 760px) { .field-row .pt-file, .field-row .pt-check { flex: 1 1 100%; } }
