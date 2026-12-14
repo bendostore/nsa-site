@@ -167,6 +167,8 @@ ou `pg_dump` avec la chaîne de connexion de **Project Settings** → **Database
 | `10_finances.sql` | Recettes et dépenses |
 | `11_coordination.sql` | Messages du formulaire de contact, annonces internes |
 | `12_journal.sql` | Journal d'activité (qui a fait quoi), lisible par le Réseau informatique uniquement |
+| `13_inventaire_photos.sql` | Photo des équipements ; sorties et retours aussi par la Chef des opérations et la Coordination (sans pouvoir modifier les fiches) |
+| `14_composition.sql` | Titulaires des équipes (composition sur le terrain dans la fiche d'équipe) |
 
 ### Fonction serveur
 

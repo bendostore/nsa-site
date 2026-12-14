@@ -173,7 +173,15 @@ const I18N = {
   ts_played: ["Matchs joués", "Played"], ts_wdl: ["V - N - D", "W - D - L"], ts_gf: ["Buts marqués", "Goals scored"],
   ts_ga: ["Buts encaissés", "Goals conceded"], ts_diff: ["Différence de buts", "Goal difference"], ts_avg: ["Buts par match", "Goals per match"],
   ts_results: ["Résultats", "Results"], ts_next: ["Prochain match", "Next match"], ts_best: ["Meilleur buteur", "Top scorer"],
-  ts_school: ["Établissement", "School"], ts_squad: ["Effectif", "Squad"], ts_pens: ["Tirs au but", "Penalties"],
+  ts_school: ["Établissement", "School"], ts_squad: ["Effectif", "Squad"],
+  tc_lineup: ["Composition", "Line-up"], tc_subs: ["Remplaçants", "Substitutes"], tc_no_subs: ["Aucun remplaçant", "No substitutes"],
+  tc_auto: ["Composition proposée automatiquement. Cochez « Titulaire » sur les joueurs de l’effectif pour choisir le onze.", "Suggested line-up. Tick “Starter” on squad players to pick the eleven."],
+  tc_empty: ["Aucun joueur dans l’effectif pour le moment.", "No players in the squad yet."],
+  tc_rank: ["Classement des joueurs", "Player ranking"], tc_player: ["Joueur", "Player"], tc_pos: ["Poste", "Position"],
+  tc_goals: ["Buts", "Goals"], tc_assists: ["Passes", "Assists"], tc_total: ["B + P", "G + A"],
+  tc_no_stats: ["Aucun but ni passe décisive enregistré pour le moment.", "No goals or assists recorded yet."],
+  tc_starter: ["Titulaire", "Starter"],
+  tc_partial: ["Titulaires choisis : {n}/11. Les places restantes sont complétées automatiquement.", "Starters picked: {n}/11. Remaining spots are filled automatically."], tc_formation: ["Formation", "Formation"], ts_pens: ["Tirs au but", "Penalties"],
   ts_no_match: ["Aucun match joué pour le moment.", "No matches played yet."], ts_no_next: ["Pas encore programmé.", "Not scheduled yet."],
   ts_form: ["Forme (5 derniers matchs)", "Form (last 5 matches)"], ts_w1: ["V", "W"], ts_d1: ["N", "D"], ts_l1: ["D", "L"],
   ts_not_in: ["Pas encore dans le tableau", "Not in the bracket yet"], ts_champion: ["Champion", "Champion"],
@@ -300,6 +308,7 @@ const db = {
         number: r.number, position: r.position, goals: r.goals, sortOrder: r.sort_order,
         isScorer: r.is_scorer || false, photoUrl: r.photo_url || null,
         isAssister: r.is_assister || false, assists: r.assists || 0,
+        starter: r.starter === true,
       });
     });
     tiesRes.data.forEach(r => {
@@ -1219,6 +1228,7 @@ function renderTeamDetail(main, team) {
   const summary = document.createElement("div");
   summary.innerHTML = teamSummaryHtml(team);
   wrap.appendChild(summary.firstChild);
+  wrap.insertAdjacentHTML("beforeend", teamLineupHtml(team) + teamRankingHtml(team) + '<h3 class="ts-squad">'+t("ts_squad")+'</h3>');
 
   const grid = document.createElement("div");
   grid.className = "players-grid";
@@ -1228,12 +1238,13 @@ function renderTeamDetail(main, team) {
     if (state.editingPlayerId === p.id) {
       row.innerHTML =
         '<div class="player-num">'+p.number+'</div>' +
-        '<div style="flex:1;display:flex;flex-direction:column;gap:6px">' +
+        '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">' +
         '<div style="display:flex;gap:6px"><input type="text" id="edit-fn" value="'+esc(p.firstName)+'" style="flex:1;font-size:13px;padding:6px 8px"/><input type="text" id="edit-ln" value="'+esc(p.lastName)+'" style="flex:1;font-size:13px;padding:6px 8px"/></div>' +
-        '<div style="display:flex;gap:6px">' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
         '<select id="edit-pos" style="font-size:12px;padding:6px 8px">'+POSITIONS.map(pos=>'<option value="'+pos+'"'+(pos===p.position?' selected':'')+'>'+esc(posLabel(pos))+'</option>').join("")+'</select>' +
         '<input type="number" id="edit-num" value="'+p.number+'" style="width:56px;font-size:12px;padding:6px 8px"/>' +
         '<input type="number" id="edit-goals" value="'+p.goals+'" style="width:56px;font-size:12px;padding:6px 8px" title="Buts"/>' +
+        '<label class="tc-starter-chk"><input type="checkbox" id="edit-starter"'+(p.starter ? ' checked' : '')+'/> '+t("tc_starter")+'</label>' +
         '<button class="btn btn-primary btn-sm" id="save-player">'+icon("check",14)+'</button>' +
         '</div></div>';
       grid.appendChild(row);
@@ -1244,9 +1255,14 @@ function renderTeamDetail(main, team) {
           position: row.querySelector("#edit-pos").value,
           number: Number(row.querySelector("#edit-num").value) || 0,
           goals: Number(row.querySelector("#edit-goals").value) || 0,
+          starter: row.querySelector("#edit-starter").checked,
         };
+        if (patch.starter && !p.starter && squadOf(team).filter(x => x.starter).length >= 11) {
+          toast("Déjà 11 titulaires : décochez d’abord un autre joueur", "error"); return;
+        }
         const ok = await run(db.updatePlayer(p.id, patch), "Joueur non enregistré");
         if (!ok) return;
+        p.starter = patch.starter;
         p.firstName = patch.first_name; p.lastName = patch.last_name;
         p.position = patch.position; p.number = patch.number; p.goals = patch.goals;
         state.editingPlayerId = null;
@@ -1256,7 +1272,7 @@ function renderTeamDetail(main, team) {
       row.innerHTML =
         '<div class="player-num">'+p.number+'</div>' +
         '<div style="flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:8px">' +
-        '<div style="min-width:0"><div class="player-name">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div class="player-sub">'+esc(posLabel(p.position))+' \u00b7 '+p.goals+' '+t("goals_lc")+'</div></div>' +
+        '<div style="min-width:0"><div class="player-name">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div class="player-sub">'+esc(posLabel(p.position))+' \u00b7 '+p.goals+' '+t("goals_lc")+(p.starter ? ' \u00b7 <span class="tc-tit">'+t("tc_starter")+'</span>' : '')+'</div></div>' +
         (state.isAdmin ? '<span class="icon-btn" id="edit-p-'+p.id+'" style="cursor:pointer;flex-shrink:0">'+icon("edit",14)+'</span>' : '') +
         '</div>';
       grid.appendChild(row);
@@ -2257,10 +2273,23 @@ function nextInventoryCode(prefix, items, offset) {
   return prefix.toUpperCase() + "-" + String(max + 1 + (offset || 0)).padStart(3, "0");
 }
 
+/* Affiche une photo en grand (clic ou Échap pour fermer). */
+function openPhotoViewer(url, caption) {
+  const ov = document.createElement("div");
+  ov.className = "photo-viewer";
+  ov.innerHTML = '<figure><img src="'+esc(url)+'" alt=""/>'+(caption ? '<figcaption>'+esc(caption)+'</figcaption>' : '')+'</figure>' +
+    '<button type="button" class="photo-viewer-close" aria-label="Fermer">×</button>';
+  const close = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  ov.onclick = (e) => { if (e.target === ov || e.target.classList.contains("photo-viewer-close")) close(); };
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(ov);
+}
+
 async function renderEquipmentTab(main) {
   main.innerHTML =
     '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Équipements</div>' +
-    '<p class="desc" style="color:var(--textDim);font-size:13.5px;margin:-8px 0 18px">Inventaire commun aux deux compétitions. Seuls les cadres le voient.</p>' +
+    '<p class="desc" style="color:var(--textDim);font-size:13.5px;margin:-8px 0 18px">Inventaire commun à toutes les compétitions. Seuls les cadres le voient.</p>' +
     '<div id="eq-root"><p class="empty-note">Chargement…</p></div>';
   let data;
   try { data = await db.loadEquipment(); }
@@ -2276,6 +2305,8 @@ async function renderEquipmentTab(main) {
   const { categories, items, moves } = data;
   const catOf = id => categories.find(c => c.id === id) || { id, name: id, tracking: "lot", code_prefix: "" };
   const editable = can("dir_logistique");
+  /* Chef des opérations sportives et Coordination : sorties et retours seulement. */
+  const canMove = can("dir_logistique", "chef_sport", "coordination");
 
   /* ----- résumé ----- */
   let unitsOut = 0, late = 0;
@@ -2307,6 +2338,7 @@ async function renderEquipmentTab(main) {
       '<div class="dash-stat'+(late ? ' alert' : '')+'"><b>'+late+'</b><span>retours en retard</span></div>' +
     '</div>' +
 
+    (!editable && canMove ? '<div class="eq-note-info">'+icon("shield",15)+'<span>Vous pouvez enregistrer les <b>sorties</b> et les <b>retours</b> du matériel. Les fiches (ajout, modification, photo, suppression) sont gérées par la Direction de la logistique.</span></div>' : '') +
     (editable ?
     '<div class="panel"><h3>Ajouter un équipement</h3>' +
       '<div class="field-row"><select id="eq-cat" style="flex:1 1 260px">'+catOptions(eqView.cat || (categories[0] && categories[0].id), false)+'</select>' +
@@ -2317,6 +2349,7 @@ async function renderEquipmentTab(main) {
         '<input type="text" id="eq-loc" placeholder="Lieu de stockage"/>' +
         '<input type="date" id="eq-date" title="Date d’achat" style="flex:0 0 170px"/>' +
         '<select id="eq-cond" style="flex:0 0 150px">'+Object.keys(EQUIP_CONDITION).map(k => '<option value="'+k+'">'+EQUIP_CONDITION[k]+'</option>').join("")+'</select>' +
+        '<label class="btn btn-subtle eq-photo-pick" title="Photo (facultatif)">'+icon("image",15)+' <span id="eq-photo-name">Photo</span><input type="file" id="eq-photo" accept="image/*" hidden/></label>' +
         '<button class="btn btn-primary" id="eq-add">'+icon("plus",15)+' Ajouter</button></div>' +
       '<p class="desc" id="eq-help" style="margin:0"></p>' +
     '</div>' : '') +
@@ -2362,6 +2395,10 @@ async function renderEquipmentTab(main) {
         : "Indiquez la quantité totale possédée. Les sorties et retours mettront à jour le disponible.";
     };
     catSel.onchange = syncAdd; syncAdd();
+    document.getElementById("eq-photo").onchange = (e) => {
+      const f = e.target.files[0];
+      document.getElementById("eq-photo-name").textContent = f ? f.name.slice(0, 18) : "Photo";
+    };
 
     document.getElementById("eq-add").onclick = async () => {
       const c = catOf(catSel.value);
@@ -2381,6 +2418,12 @@ async function renderEquipmentTab(main) {
         location: document.getElementById("eq-loc").value.trim(),
         purchase_date: document.getElementById("eq-date").value || null,
       };
+      const photoFile = document.getElementById("eq-photo").files[0];
+      if (photoFile) {
+        const url = await uploadImageOrNull(photoFile, "equipment");
+        if (!url) return;
+        base.photo_url = url;
+      }
       const rows = unit
         ? Array.from({ length: qty }, (_, i) => Object.assign({}, base, {
             id: "eq-" + Date.now() + "-" + i, quantity: 1, serial_number: serial,
@@ -2442,7 +2485,7 @@ async function renderEquipmentTab(main) {
       html += '<div class="eq-group"><div class="eq-group-head"><b>'+esc(c.name)+'</b><span>'+group.length+' fiche(s)'+(unit && outCount ? ' · '+outCount+' sortie(s)' : '')+'</span></div>' +
         '<table class="staff-table eq-table"><thead><tr>' +
         (unit ? '<th>Code</th><th>Appareil</th><th>N° de série</th><th>Statut</th>' : '<th>Équipement</th><th>Total</th><th>Sortis</th><th>Disponibles</th>') +
-        '<th>État</th>'+(editable ? '<th></th>' : '')+'</tr></thead><tbody>' +
+        '<th>État</th>'+(canMove ? '<th></th>' : '')+'</tr></thead><tbody>' +
         group.map(it => {
           const st = equipStock(it, moves);
           const status = st.out > 0
@@ -2451,26 +2494,29 @@ async function renderEquipmentTab(main) {
           const cond = editable
             ? '<select class="eq-cond">'+Object.keys(EQUIP_CONDITION).map(k => '<option value="'+k+'"'+(k === it.condition ? ' selected' : '')+'>'+EQUIP_CONDITION[k]+'</option>').join("")+'</select>'
             : esc(EQUIP_CONDITION[it.condition] || it.condition);
-          const actions = editable
+          const actions = canMove
             ? '<td class="eq-actions">' +
                 ((unit ? st.out === 0 : st.available > 0) ? '<button class="btn btn-subtle btn-sm eq-out">Sortie</button>' : '') +
                 (st.out > 0 ? '<button class="btn btn-subtle btn-sm eq-in">Retour</button>' : '') +
-                '<button class="icon-btn eq-edit" title="Modifier">'+icon("edit",15)+'</button>' +
-                '<button class="icon-btn danger eq-del" title="Supprimer">'+icon("trash",15)+'</button></td>'
+                (editable ? '<button class="icon-btn eq-edit" title="Modifier">'+icon("edit",15)+'</button>' +
+                '<button class="icon-btn danger eq-del" title="Supprimer">'+icon("trash",15)+'</button>' : '') + '</td>'
             : '';
-          const desc = '<b>'+esc(it.name)+'</b>' + ((it.brand || it.model) ? '<div class="eq-sub">'+esc([it.brand, it.model].filter(Boolean).join(" "))+'</div>' : '') + (it.location ? '<div class="eq-sub">'+esc(it.location)+'</div>' : '');
+          const thumb = it.photo_url
+            ? '<button type="button" class="eq-thumb" data-photo="'+esc(it.photo_url)+'" title="Voir la photo"><img src="'+esc(it.photo_url)+'" alt="" loading="lazy"/></button>'
+            : '<span class="eq-thumb empty">'+icon("camera",16)+'</span>';
+          const desc = '<div class="eq-item">'+thumb+'<div><b>'+esc(it.name)+'</b>' + ((it.brand || it.model) ? '<div class="eq-sub">'+esc([it.brand, it.model].filter(Boolean).join(" "))+'</div>' : '') + (it.location ? '<div class="eq-sub">'+esc(it.location)+'</div>' : '') + '</div></div>';
           return '<tr data-id="'+it.id+'">' +
             (unit
               ? '<td><code class="eq-code">'+esc(it.inventory_code || "—")+'</code></td><td>'+desc+'</td><td>'+esc(it.serial_number || "—")+'</td><td>'+status+'</td>'
               : '<td>'+desc+'</td><td>'+(editable ? '<input type="number" min="0" class="eq-total" value="'+it.quantity+'"/>' : it.quantity)+'</td><td>'+st.out+(st.late ? ' <span class="st-badge">retard</span>' : '')+'</td><td><span class="st-badge'+(st.available > 0 ? ' on' : '')+'">'+st.available+'</span></td>') +
             '<td>'+cond+'</td>' + actions + '</tr>' +
-            (editable ? '<tr class="eq-form-row" data-for="'+it.id+'" style="display:none"><td colspan="6"><div class="field-row" style="margin:0">' +
+            (canMove ? '<tr class="eq-form-row" data-for="'+it.id+'" style="display:none"><td colspan="6"><div class="field-row" style="margin:0">' +
               (unit ? '' : '<input type="number" min="1" class="eq-mq" placeholder="Quantité" style="flex:0 0 110px"/>') +
               '<input type="text" class="eq-who" placeholder="À qui / pour quel match"/>' +
               '<input type="date" class="eq-due" title="Retour prévu" style="flex:0 0 170px"/>' +
               '<input type="text" class="eq-note" placeholder="Note (facultatif)"/>' +
-              '<button class="btn btn-primary btn-sm eq-save">Enregistrer</button></div></td></tr>' +
-              '<tr class="eq-edit-row" data-edit="'+it.id+'" style="display:none"><td colspan="6">' +
+              '<button class="btn btn-primary btn-sm eq-save">Enregistrer</button></div></td></tr>' : '') +
+            (editable ? '<tr class="eq-edit-row" data-edit="'+it.id+'" style="display:none"><td colspan="6">' +
                 '<div class="field-row"><input type="text" class="ed-name" value="'+esc(it.name)+'" placeholder="Désignation" style="flex:2 1 220px"/>' +
                   '<input type="text" class="ed-brand" value="'+esc(it.brand || "")+'" placeholder="Marque"/>' +
                   (unit ? '<input type="text" class="ed-model" value="'+esc(it.model || "")+'" placeholder="Modèle"/>' : '') +
@@ -2480,6 +2526,8 @@ async function renderEquipmentTab(main) {
                           '<input type="text" class="ed-code" value="'+esc(it.inventory_code || "")+'" placeholder="Code inventaire"/>' : '') +
                   '<input type="text" class="ed-loc" value="'+esc(it.location || "")+'" placeholder="Lieu de stockage"/>' +
                   '<input type="date" class="ed-date" value="'+(it.purchase_date || "")+'" title="Date d\u2019achat" style="flex:0 0 170px"/>' +
+                  '<label class="btn btn-subtle btn-sm eq-photo-pick">'+icon("image",14)+' <span class="ed-photo-name">'+(it.photo_url ? 'Changer la photo' : 'Ajouter une photo')+'</span><input type="file" class="ed-photo" accept="image/*" hidden/></label>' +
+                  (it.photo_url ? '<label class="eq-check"><input type="checkbox" class="ed-photo-del"/> Retirer la photo</label>' : '') +
                   '<button class="btn btn-primary btn-sm ed-save">'+icon("check",14)+' Enregistrer</button>' +
                   '<button class="btn btn-ghost btn-sm ed-cancel">Annuler</button></div>' +
               '</td></tr>' : '');
@@ -2489,7 +2537,12 @@ async function renderEquipmentTab(main) {
   }
 
   /* ----- actions sur chaque ligne ----- */
-  if (editable) listEl.querySelectorAll("tr[data-id]").forEach(tr => {
+  /* Agrandir une photo */
+  listEl.querySelectorAll(".eq-thumb[data-photo]").forEach(b => {
+    b.onclick = () => openPhotoViewer(b.dataset.photo, b.closest("tr").querySelector("b").textContent);
+  });
+
+  if (canMove) listEl.querySelectorAll("tr[data-id]").forEach(tr => {
     const it = items.find(x => x.id === tr.dataset.id);
     const unit = catOf(it.category).tracking === "unite";
     const st = equipStock(it, moves);
@@ -2524,6 +2577,7 @@ async function renderEquipmentTab(main) {
       toast(kind === "sortie" ? "Sortie enregistrée" : "Retour enregistré", "success");
       renderEquipmentTab(main);
     };
+    if (!editable) return;
     const totalIn = tr.querySelector(".eq-total");
     if (totalIn) totalIn.onchange = async (e) => {
       const v = Math.max(0, Number(e.target.value) || 0);
@@ -2540,6 +2594,8 @@ async function renderEquipmentTab(main) {
       editRow.style.display = editRow.style.display === "none" ? "" : "none";
     };
     editRow.querySelector(".ed-cancel").onclick = () => { editRow.style.display = "none"; };
+    const edPhoto = editRow.querySelector(".ed-photo");
+    edPhoto.onchange = () => { const f = edPhoto.files[0]; if (f) editRow.querySelector(".ed-photo-name").textContent = f.name.slice(0, 18); };
     editRow.querySelector(".ed-save").onclick = async () => {
       const val = cls => { const el = editRow.querySelector(cls); return el ? el.value.trim() : undefined; };
       const patch = {
@@ -2556,6 +2612,12 @@ async function renderEquipmentTab(main) {
         const dup = clash("serial_number", "Ce n° de série") || clash("inventory_code", "Ce code d\u2019inventaire");
         if (dup) { toast(dup + " est déjà utilisé par un autre équipement", "error"); return; }
       }
+      const delPhoto = editRow.querySelector(".ed-photo-del");
+      if (edPhoto.files[0]) {
+        const url = await uploadImageOrNull(edPhoto.files[0], "equipment");
+        if (!url) return;
+        patch.photo_url = url;
+      } else if (delPhoto && delPhoto.checked) patch.photo_url = "";
       const ok = await run(db.updateEquipment(it.id, patch), "Équipement non modifié");
       if (!ok) return;
       toast("Équipement modifié", "success");
@@ -3519,6 +3581,87 @@ async function renderJournalTab(main, keepRows) {
 
 /* ---------------- FICHE D'ÉQUIPE : BILAN ----------------
    Calculé à partir des scores du tableau : rien à saisir en plus. */
+/* Effectif réel (sans les fiches séparées de la liste des buteurs/passeurs). */
+function squadOf(team) { return team.players.filter(p => !p.isScorer && !p.isAssister); }
+
+/* Onze de départ : les titulaires cochés, sinon une proposition automatique
+   (le premier gardien puis les joueurs dans l'ordre de l'effectif). */
+function teamLineup(team) {
+  const squad = squadOf(team).slice().sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  /* Titulaires cochés ; s'il en manque, on complète : un gardien d'abord,
+     puis les joueurs de champ dans l'ordre de l'effectif. */
+  const chosen = squad.filter(p => p.starter).slice(0, 11);
+  let starters = chosen.slice();
+  if (starters.length < 11) {
+    const rest = squad.filter(p => !starters.includes(p));
+    const hasGk = starters.some(p => p.position === "Goalkeeper");
+    const gk = hasGk ? null : rest.find(p => p.position === "Goalkeeper");
+    if (gk) starters.push(gk);
+    starters = starters.concat(rest.filter(p => p !== gk && p.position !== "Goalkeeper")).slice(0, 11);
+    if (starters.length < 11) starters = starters.concat(squad.filter(p => !starters.includes(p))).slice(0, 11);
+  }
+  const auto = chosen.length < starters.length;
+  const lines = {};
+  POSITIONS.forEach(pos => { lines[pos] = starters.filter(p => p.position === pos); });
+  const formation = ["Defender", "Midfielder", "Forward"].map(pos => lines[pos].length).filter(n => n > 0).join("-");
+  return { starters, subs: squad.filter(p => !starters.includes(p)), lines, formation, auto, chosen: chosen.length };
+}
+function teamLineupHtml(team) {
+  const lu = teamLineup(team);
+  const shortName = p => (p.lastName || p.firstName || "").trim();
+  const dot = p => '<div class="tc-player"><span class="tc-shirt">'+esc(String(p.number || ""))+'</span><span class="tc-name">'+esc(shortName(p))+'</span></div>';
+  const pitch = !lu.starters.length
+    ? '<p class="empty-note" style="margin:0">'+t("tc_empty")+'</p>'
+    : '<div class="tc-pitch"><div class="tc-lines"><span class="tc-mid"></span><span class="tc-circle"></span><span class="tc-box top"></span><span class="tc-box bottom"></span></div>' +
+        ["Forward", "Midfielder", "Defender", "Goalkeeper"].map(pos =>
+          lu.lines[pos].length ? '<div class="tc-row">'+lu.lines[pos].map(dot).join("")+'</div>' : '').join("") +
+      '</div>';
+  return '<div class="tc-wrap"><div class="ts-box tc-pitch-box">' +
+      '<div class="tc-head"><h4>'+t("tc_lineup")+'</h4>'+(lu.formation ? '<span class="tc-formation">'+esc(lu.formation)+'</span>' : '')+'</div>' +
+      pitch +
+      (lu.auto && state.isAdmin ? '<p class="tc-auto">'+(lu.chosen ? t("tc_partial").replace("{n}", lu.chosen) : t("tc_auto"))+'</p>' : '') +
+    '</div>' +
+    '<div class="ts-box"><h4>'+t("tc_subs")+'</h4>' +
+      (lu.subs.length ? lu.subs.map(p => '<div class="tc-sub"><span class="player-num">'+esc(String(p.number || ""))+'</span><span class="tc-sub-name">'+esc(p.firstName+' '+p.lastName)+'</span><span class="tc-sub-pos">'+esc(posLabel(p.position))+'</span></div>').join("")
+        : '<p class="empty-note" style="margin:0">'+t("tc_no_subs")+'</p>') +
+    '</div></div>';
+}
+
+/* Classement des joueurs de l'équipe : effectif + listes officielles des
+   buteurs et passeurs, réunis par nom (une personne = une ligne). */
+function teamPlayerRanking(team) {
+  const norm = p => ((p.firstName || "") + " " + (p.lastName || "")).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+  const map = new Map();
+  const get = p => {
+    const k = norm(p) || p.id;
+    if (!map.has(k)) map.set(k, { name: (p.firstName + " " + p.lastName).trim(), number: p.number, position: p.position, goals: 0, assists: 0 });
+    return map.get(k);
+  };
+  squadOf(team).forEach(p => { const e = get(p); e.goals = Math.max(e.goals, p.goals || 0); });
+  team.players.filter(p => p.isScorer).forEach(p => { const e = get(p); e.goals = Math.max(e.goals, p.goals || 0); });
+  team.players.filter(p => p.isAssister).forEach(p => { const e = get(p); e.assists = Math.max(e.assists, p.assists || 0); });
+  const rows = Array.from(map.values()).sort((a, b) => b.goals - a.goals || b.assists - a.assists || a.name.localeCompare(b.name));
+  let rank = 0, prev = null;
+  rows.forEach((r, i) => { const key = r.goals + "/" + r.assists; if (key !== prev) rank = i + 1; prev = key; r.rank = rank; });
+  return rows;
+}
+function teamRankingHtml(team) {
+  const rows = teamPlayerRanking(team);
+  if (!rows.length) return "";
+  const any = rows.some(r => r.goals || r.assists);
+  const maxG = Math.max(0, ...rows.map(r => r.goals)), maxA = Math.max(0, ...rows.map(r => r.assists));
+  return '<div class="ts-box tc-rank"><h4>'+t("tc_rank")+'</h4>' +
+    (!any ? '<p class="empty-note" style="margin:0 0 10px">'+t("tc_no_stats")+'</p>' : '') +
+    '<table class="tc-table"><thead><tr><th>#</th><th class="l">'+t("tc_player")+'</th><th class="l tc-hide-sm">'+t("tc_pos")+'</th><th>'+t("tc_goals")+'</th><th>'+t("tc_assists")+'</th><th>'+t("tc_total")+'</th></tr></thead><tbody>' +
+    rows.map(r => '<tr><td class="tc-rk">'+r.rank+'</td>' +
+      '<td class="l"><span class="tc-num">'+esc(String(r.number || ""))+'</span>'+esc(r.name)+'</td>' +
+      '<td class="l tc-hide-sm">'+esc(posLabel(r.position))+'</td>' +
+      '<td'+(r.goals && r.goals === maxG ? ' class="tc-top"' : '')+'>'+r.goals+'</td>' +
+      '<td'+(r.assists && r.assists === maxA ? ' class="tc-top"' : '')+'>'+r.assists+'</td>' +
+      '<td><b>'+(r.goals + r.assists)+'</b></td></tr>').join("") +
+    '</tbody></table></div>';
+}
+
 function teamStats(team) {
   const st = { played: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, results: [], stage: null, status: "none", pens: [] };
   const order = ["round16", "qf", "sf", "final"];
@@ -3599,7 +3742,6 @@ function teamSummaryHtml(team) {
         (team.institution ? '<h4>'+t("ts_school")+'</h4><p class="ts-next">'+esc(team.institution)+'</p>' : '') +
       '</div>' +
     '</div>' +
-    '<h3 class="ts-squad">'+t("ts_squad")+'</h3>' +
   '</div>';
 }
 
