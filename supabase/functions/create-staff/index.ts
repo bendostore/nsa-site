@@ -42,10 +42,18 @@ Deno.serve(async (req) => {
     if (whoErr || !who?.user) return json({ error: "Vous n'êtes pas connecté." }, 401);
 
     const { data: me } = await admin.from("staff")
-      .select("poste, active").eq("user_id", who.user.id).maybeSingle();
+      .select("poste, active, full_name, email").eq("user_id", who.user.id).maybeSingle();
     if (!me || !me.active || !GESTIONNAIRES.includes(me.poste)) {
       return json({ error: "Seuls la DRH, le Président et le Réseau informatique créent des comptes." }, 403);
     }
+
+    // Note une action dans le journal (table activity_log, script 12_journal.sql).
+    const journal = async (action: string, table: string, recordId: string, label: string, changes: Record<string, unknown>) => {
+      await admin.from("activity_log").insert({
+        actor_id: who.user.id, actor_name: me.full_name || me.email || "", actor_poste: me.poste,
+        action, table_name: table, record_id: recordId, record_label: label, changes,
+      }).then(() => {}, () => {});   // le journal ne doit jamais bloquer l'action
+    };
 
     // 2. Ce qui est demandé
     const body = await req.json().catch(() => ({}));
@@ -57,13 +65,14 @@ Deno.serve(async (req) => {
       if (!userId) return json({ error: "Cadre inconnu." }, 400);
       if (userId === who.user.id) return json({ error: "Changez votre propre mot de passe depuis votre tableau de bord." }, 400);
       if (newPassword.length < 8) return json({ error: "Mot de passe trop court (8 caractères minimum)." }, 400);
-      const { data: target } = await admin.from("staff").select("poste").eq("user_id", userId).maybeSingle();
+      const { data: target } = await admin.from("staff").select("poste, full_name, email").eq("user_id", userId).maybeSingle();
       if (!target) return json({ error: "Ce compte n'est pas un compte cadre." }, 404);
       if (me.poste === "drh" && RESERVES.includes(target.poste)) {
         return json({ error: "La DRH ne peut pas modifier ce compte." }, 403);
       }
       const { error: upErr } = await admin.auth.admin.updateUserById(userId, { password: newPassword });
       if (upErr) return json({ error: upErr.message }, 400);
+      await journal("mot_de_passe", "staff", userId, target.full_name || target.email || "", { info: "Nouveau mot de passe défini" });
       return json({ ok: true });
     }
 
@@ -99,6 +108,7 @@ Deno.serve(async (req) => {
       return json({ error: staffErr.message }, 400);
     }
 
+    await journal("ajout", "comptes", created.user.id, full_name, { email, poste, info: "Compte cadre créé" });
     return json({ ok: true, user_id: created.user.id });
   } catch (e) {
     return json({ error: String((e as Error)?.message || e) }, 500);

@@ -166,6 +166,7 @@ ou `pg_dump` avec la chaîne de connexion de **Project Settings** → **Database
 | `09_actualites.sql` | Actualités et réseaux sociaux |
 | `10_finances.sql` | Recettes et dépenses |
 | `11_coordination.sql` | Messages du formulaire de contact, annonces internes |
+| `12_journal.sql` | Journal d'activité (qui a fait quoi), lisible par le Réseau informatique uniquement |
 
 ### Fonction serveur
 

@@ -492,3 +492,51 @@
   .pt-file { flex-wrap: wrap; max-width: 100%; }
   .pt-file input[type=file] { max-width: 100%; min-width: 0; }
   @media (max-width: 760px) { .field-row .pt-file, .field-row .pt-check { flex: 1 1 100%; } }
+  /* JOURNAL */
+  .st-badge.info { background: rgba(96,165,250,0.15); color: #93c5fd; }
+  .log-list { display: flex; flex-direction: column; gap: 6px; }
+  .log-row { border-radius: 10px; background: var(--surfaceAlt); }
+  .log-head { display: grid; grid-template-columns: 150px 110px 1fr auto; gap: 12px; align-items: center; padding: 9px 12px; cursor: pointer; font-size: 13.5px; }
+  .log-time { color: var(--textDim); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  .log-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .log-who { text-align: right; white-space: nowrap; }
+  .log-body { padding: 4px 12px 12px; border-top: 1px solid var(--border); overflow-x: auto; }
+  .log-diff { border-collapse: collapse; font-size: 12.5px; width: 100%; }
+  .log-diff td { padding: 4px 8px 4px 0; vertical-align: top; overflow-wrap: anywhere; }
+  .log-diff td:first-child { width: 160px; color: var(--textDim); }
+  .log-old { color: #f87171; text-decoration: line-through; }
+  .log-new { color: #4ade80; }
+  .ft-brand p { font-style: italic; }
+  @media (max-width: 760px) {
+    .log-head { grid-template-columns: 1fr auto; gap: 4px 10px; }
+    .log-what { grid-column: 1 / -1; white-space: normal; }
+    .log-who { grid-column: 1 / -1; text-align: left; }
+  }
+  /* FICHE D'ÉQUIPE */
+  .team-summary { margin: 6px 0 10px; }
+  .ts-badges { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  .ts-stage { padding: 6px 14px; border-radius: 999px; font-weight: 800; font-size: 13px; background: var(--surfaceAlt); border: 1px solid var(--border); }
+  .ts-stage.ts-champion { background: linear-gradient(135deg, #f5c542, #f59e0b); color: #1a0e2e; border: none; }
+  .ts-stage.ts-qualified, .ts-stage.ts-running { background: rgba(34,197,94,0.15); color: #4ade80; border-color: rgba(34,197,94,0.35); }
+  .ts-stage.ts-out { background: rgba(239,68,68,0.12); color: #f87171; border-color: rgba(239,68,68,0.3); }
+  .ts-form { display: inline-flex; gap: 4px; }
+  .ts-form i { font-style: normal; width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 800; color: #fff; }
+  .ts-form i.win { background: #16a34a; } .ts-form i.draw { background: #6b7280; } .ts-form i.loss { background: #dc2626; }
+  .ts-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 16px; }
+  .ts-stat { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; }
+  .ts-stat b { display: block; font-family: 'Arial Black', Impact, sans-serif; font-size: 24px; }
+  .ts-stat b em { font-style: normal; color: var(--textDim); margin: 0 3px; font-size: 18px; }
+  .ts-stat span { color: var(--textDim); font-size: 12.5px; }
+  .ts-cols { display: grid; grid-template-columns: 1.3fr 1fr; gap: 14px; }
+  .ts-box { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px 18px; }
+  .ts-box h4 { margin: 0 0 10px; font-size: 12.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--titleColor); }
+  .ts-box h4:not(:first-child) { margin-top: 14px; }
+  .ts-res { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+  .ts-res:last-child { border-bottom: none; }
+  .ts-res-txt { flex: 1; min-width: 0; color: var(--textDim); }
+  .ts-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .ts-dot.win { background: #22c55e; } .ts-dot.draw { background: #9ca3af; } .ts-dot.loss { background: #ef4444; }
+  .ts-next { margin: 0; font-size: 14px; line-height: 1.55; }
+  .ts-squad { margin: 22px 0 12px; font-size: 18px; color: var(--titleColor); }
+  @media (max-width: 900px) { .ts-grid { grid-template-columns: repeat(3, 1fr); } .ts-cols { grid-template-columns: 1fr; } }
+  @media (max-width: 480px) { .ts-grid { grid-template-columns: repeat(2, 1fr); } }

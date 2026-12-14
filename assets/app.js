@@ -170,7 +170,16 @@ const I18N = {
   sub_partenariat: ["Devenir partenaire", "Become a partner"], sub_presse: ["Presse et médias", "Press and media"],
   sub_benevolat: ["Bénévolat", "Volunteering"], sub_autre: ["Autre", "Other"],
   loading: ["Chargement…", "Loading…"],
-  footer_desc: ["Organisation des championnats High School et University.", "Organiser of the High School and University championships."],
+  ts_played: ["Matchs joués", "Played"], ts_wdl: ["V - N - D", "W - D - L"], ts_gf: ["Buts marqués", "Goals scored"],
+  ts_ga: ["Buts encaissés", "Goals conceded"], ts_diff: ["Différence de buts", "Goal difference"], ts_avg: ["Buts par match", "Goals per match"],
+  ts_results: ["Résultats", "Results"], ts_next: ["Prochain match", "Next match"], ts_best: ["Meilleur buteur", "Top scorer"],
+  ts_school: ["Établissement", "School"], ts_squad: ["Effectif", "Squad"], ts_pens: ["Tirs au but", "Penalties"],
+  ts_no_match: ["Aucun match joué pour le moment.", "No matches played yet."], ts_no_next: ["Pas encore programmé.", "Not scheduled yet."],
+  ts_form: ["Forme (5 derniers matchs)", "Form (last 5 matches)"], ts_w1: ["V", "W"], ts_d1: ["N", "D"], ts_l1: ["D", "L"],
+  ts_not_in: ["Pas encore dans le tableau", "Not in the bracket yet"], ts_champion: ["Champion", "Champion"],
+  ts_out: ["Éliminé en", "Eliminated in the"], ts_qualified: ["Qualifié après les", "Qualified from the"], ts_running: ["En course", "Still in"],
+  ts_r_round16: ["huitièmes", "round of 16"], ts_r_qf: ["quarts de finale", "quarter-finals"], ts_r_sf: ["demi-finales", "semi-finals"], ts_r_final: ["finale", "final"],
+  footer_desc: ["NSA, unie par le sport, animée par la passion.", "NSA, united by sport, driven by passion."],
   ft_comp: ["Compétitions", "Competitions"], ft_org: ["L’organisation", "The organisation"], ft_contact: ["Nous trouver", "Find us"],
   pos_Goalkeeper: ["Gardien", "Goalkeeper"], pos_Defender: ["Défenseur", "Defender"],
   pos_Midfielder: ["Milieu", "Midfielder"], pos_Forward: ["Attaquant", "Forward"],
@@ -238,6 +247,7 @@ const STAFF_TABS = [
   ["finance",       "Finances",        () => can("comptable", "coordination")],
   ["messages",      "Messages",        () => isStaff()],
   ["announcements", "Annonces",        () => can("coordination")],
+  ["journal",       "Journal",         () => isStaff() && state.staff.poste === "informatique"],
   ["settings",      "Réglages",        () => can("coordination")],
   ["staff",         "Cadres",          () => can("drh", "coordination")],
 ];
@@ -521,6 +531,13 @@ const db = {
   resetStaffPassword(userId, password) { return db.callStaffFunction({ action: "reset_password", user_id: userId, password }); },
   /* Chaque cadre : changer son propre mot de passe. */
   changeMyPassword(password) { return sb.auth.updateUser({ password }); },
+  /* Connexion et mot de passe : notés dans le journal (sans jamais bloquer). */
+  async logSelf(action, label) {
+    try {
+      const u = (await sb.auth.getUser()).data.user;
+      if (u) await sb.from("activity_log").insert({ actor_id: u.id, action, table_name: action === "connexion" ? "auth" : "staff", record_id: u.id, record_label: label || "" });
+    } catch (e) { /* journal indisponible : sans conséquence */ }
+  },
 
   /* --- images --- */
   async uploadImage(file, folder) {
@@ -1198,6 +1215,10 @@ function renderTeamDetail(main, team) {
     '<div style="flex:1;min-width:200px">'+nameHtml+abbrHtml+'</div>' +
     (canManageTeams() ? '<button class="btn btn-danger" id="delete-team">'+icon("trash",15)+' Supprimer l\u2019équipe</button>' : '');
   wrap.appendChild(head);
+
+  const summary = document.createElement("div");
+  summary.innerHTML = teamSummaryHtml(team);
+  wrap.appendChild(summary.firstChild);
 
   const grid = document.createElement("div");
   grid.className = "players-grid";
@@ -3384,6 +3405,204 @@ async function fillDashboardInbox() {
   if (btn) btn.onclick = () => { state.tab = "messages"; renderAll(); };
 }
 
+/* ---------------- JOURNAL D'ACTIVITÉ (Réseau informatique uniquement) ----------------
+   Rempli automatiquement par la base (script 12_journal.sql). */
+const LOG_TABLES = {
+  teams: "Équipes", players: "Joueurs", ties: "Tableau et scores", sliders: "Slider", settings: "Réglages",
+  staff: "Cadres", comptes: "Comptes", auth: "Connexion", matches: "Calendrier", equipment: "Équipements",
+  equipment_moves: "Sorties et retours", equipment_categories: "Catégories d'équipement", partners: "Partenaires",
+  partner_details: "Contacts partenaires", partner_contracts: "Contrats", news: "Actualités",
+  finance_entries: "Finances", finance_categories: "Catégories financières", contact_messages: "Messages", announcements: "Annonces",
+};
+const LOG_ACTIONS = { ajout: ["Ajout", " on"], modification: ["Modification", " warn"], suppression: ["Suppression", ""], connexion: ["Connexion", " info"], mot_de_passe: ["Mot de passe", " info"] };
+const LOG_PAGE = 100;
+let logView = { actor: "", table: "", action: "", period: "7", q: "", rows: [], done: false, open: null };
+
+function logSince() {
+  if (logView.period === "all") return null;
+  return new Date(Date.now() - Number(logView.period) * 86400000).toISOString();
+}
+function logQuery(from) {
+  let q = sb.from("activity_log").select("*").order("at", { ascending: false }).order("id", { ascending: false }).range(from, from + LOG_PAGE - 1);
+  const since = logSince();
+  if (since) q = q.gte("at", since);
+  if (logView.actor) q = q.eq("actor_id", logView.actor);
+  if (logView.table) q = q.eq("table_name", logView.table);
+  if (logView.action) q = q.eq("action", logView.action);
+  if (logView.q.trim()) q = q.ilike("record_label", "%" + logView.q.trim().replace(/[%_]/g, "") + "%");
+  return q;
+}
+function logValue(v) {
+  if (v === null || v === undefined || v === "") return "—";
+  if (typeof v === "boolean") return v ? "oui" : "non";
+  if (typeof v === "object") return JSON.stringify(v);
+  return String(v);
+}
+function logChangesHtml(r) {
+  const c = r.changes || {};
+  const keys = Object.keys(c);
+  if (!keys.length) return '<p class="desc" style="margin:0">Aucun détail.</p>';
+  if (r.action === "modification") {
+    return '<table class="log-diff"><tbody>' + keys.map(k =>
+      '<tr><td><code>'+esc(k)+'</code></td><td class="log-old">'+esc(logValue(c[k] && c[k].avant))+'</td><td>→</td><td class="log-new">'+esc(logValue(c[k] && c[k].apres))+'</td></tr>').join("") + '</tbody></table>';
+  }
+  return '<table class="log-diff"><tbody>' + keys.filter(k => c[k] !== null && c[k] !== "").map(k =>
+    '<tr><td><code>'+esc(k)+'</code></td><td colspan="3">'+esc(logValue(c[k]))+'</td></tr>').join("") + '</tbody></table>';
+}
+
+async function renderJournalTab(main, keepRows) {
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("settings",16)+'</span>Journal d’activité</div><div id="log-root"><p class="empty-note">Chargement…</p></div>';
+  const staffRes = await db.listStaff();
+  if (!keepRows) {
+    const r = await logQuery(0);
+    if (r.error) {
+      const root0 = document.getElementById("log-root");
+      if (root0) root0.innerHTML = '<div class="panel"><p class="empty-note" style="margin:0">Journal indisponible : '+esc(/does not exist|relation|schema cache/i.test(r.error.message || "") ? "lancez d’abord le script supabase/12_journal.sql dans Supabase." : r.error.message)+'</p></div>';
+      return;
+    }
+    logView.rows = r.data; logView.done = r.data.length < LOG_PAGE;
+  }
+  const root = document.getElementById("log-root");
+  if (!root) return;
+  const staff = staffRes.error ? [] : staffRes.data;
+  const rows = logView.rows;
+  root.innerHTML =
+    '<div class="panel"><p class="desc" style="margin-top:0">Tout ce qui est ajouté, modifié ou supprimé sur le site est noté automatiquement par la base, avec l’auteur et les valeurs avant / après. Personne ne peut modifier ni effacer ce journal. Vous seul (Réseau informatique) le voyez.</p>' +
+      '<div class="field-row" style="margin:0">' +
+        '<select id="log-period" style="flex:0 0 170px">'+[["1","Aujourd’hui"],["7","7 derniers jours"],["30","30 derniers jours"],["365","12 derniers mois"],["all","Depuis le début"]].map(o => '<option value="'+o[0]+'"'+(o[0] === logView.period ? " selected" : "")+'>'+o[1]+'</option>').join("")+'</select>' +
+        '<select id="log-actor"><option value="">Tous les cadres</option>'+staff.map(s2 => '<option value="'+s2.user_id+'"'+(s2.user_id === logView.actor ? " selected" : "")+'>'+esc((s2.full_name || s2.email) + " · " + posteLabel(s2.poste))+'</option>').join("")+'</select>' +
+        '<select id="log-table"><option value="">Toutes les sections</option>'+Object.keys(LOG_TABLES).map(k => '<option value="'+k+'"'+(k === logView.table ? " selected" : "")+'>'+esc(LOG_TABLES[k])+'</option>').join("")+'</select>' +
+        '<select id="log-action" style="flex:0 0 170px"><option value="">Toutes les actions</option>'+Object.keys(LOG_ACTIONS).map(k => '<option value="'+k+'"'+(k === logView.action ? " selected" : "")+'>'+LOG_ACTIONS[k][0]+'</option>').join("")+'</select>' +
+        '<input type="text" id="log-q" placeholder="Élément (nom, titre…)" value="'+esc(logView.q)+'"/>' +
+      '</div></div>' +
+    '<div class="panel"><div class="eq-hist-head"><h3>'+rows.length+(logView.done ? '' : '+')+' entrée(s)</h3><button class="btn btn-subtle btn-sm" id="log-export">Exporter (CSV)</button></div>' +
+      (rows.length ? '<div class="log-list">' + rows.map(r => {
+        const a = LOG_ACTIONS[r.action] || [r.action, ""];
+        const open = logView.open === r.id;
+        return '<div class="log-row'+(open ? ' open' : '')+'" data-id="'+r.id+'"><div class="log-head">' +
+          '<span class="log-time">'+new Date(r.at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })+'</span>' +
+          '<span class="st-badge'+a[1]+'">'+a[0]+'</span>' +
+          '<span class="log-what"><b>'+esc(LOG_TABLES[r.table_name] || r.table_name)+'</b>'+(r.record_label ? ' · '+esc(r.record_label) : (r.record_id ? ' · <code>'+esc(r.record_id)+'</code>' : ''))+'</span>' +
+          '<span class="log-who">'+esc(r.actor_name || "Inconnu")+(r.actor_poste ? ' <span class="eq-sub" style="display:inline">('+esc(posteLabel(r.actor_poste))+')</span>' : '')+'</span>' +
+        '</div>' + (open ? '<div class="log-body">'+logChangesHtml(r)+'</div>' : '') + '</div>';
+      }).join("") + '</div>' : '<p class="empty-note">Aucune activité pour ce filtre.</p>') +
+      (!logView.done && rows.length ? '<div class="eq-more"><button class="btn btn-subtle btn-sm" id="log-more">Charger 100 de plus</button></div>' : '') +
+    '</div>';
+
+  const reload = () => { logView.open = null; renderJournalTab(main); };
+  ["period","actor","table","action"].forEach(k => { document.getElementById("log-" + k).onchange = (e) => { logView[k] = e.target.value; reload(); }; });
+  let tq = null;
+  document.getElementById("log-q").oninput = (e) => { clearTimeout(tq); tq = setTimeout(() => { logView.q = e.target.value; renderJournalTab(main).then(() => { const s3 = document.getElementById("log-q"); if (s3) { s3.focus(); s3.setSelectionRange(s3.value.length, s3.value.length); } }); }, 400); };
+  const more = document.getElementById("log-more");
+  if (more) more.onclick = async () => {
+    more.disabled = true;
+    const r = await logQuery(logView.rows.length);
+    if (!r.error) { logView.rows = logView.rows.concat(r.data); logView.done = r.data.length < LOG_PAGE; }
+    renderJournalTab(main, true);
+  };
+  root.querySelectorAll(".log-row .log-head").forEach(h => h.onclick = () => {
+    const id = Number(h.parentNode.dataset.id);
+    logView.open = logView.open === id ? null : id;
+    renderJournalTab(main, true);
+  });
+  document.getElementById("log-export").onclick = () => {
+    const cell = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const lines = [["Date","Action","Section","Élément","Auteur","Poste","Détails"].map(cell).join(";")];
+    rows.forEach(r => lines.push([new Date(r.at).toLocaleString("fr-FR"), (LOG_ACTIONS[r.action] || [r.action])[0], LOG_TABLES[r.table_name] || r.table_name,
+      r.record_label || r.record_id, r.actor_name, posteLabel(r.actor_poste), JSON.stringify(r.changes || {})].map(cell).join(";")));
+    const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+    a.download = "NSA-journal-" + new Date().toISOString().slice(0, 10) + ".csv";
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+}
+
+/* ---------------- FICHE D'ÉQUIPE : BILAN ----------------
+   Calculé à partir des scores du tableau : rien à saisir en plus. */
+function teamStats(team) {
+  const st = { played: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, results: [], stage: null, status: "none", pens: [] };
+  const order = ["round16", "qf", "sf", "final"];
+  order.forEach(r => cur().bracket[r].forEach(tie => {
+    const side = tie.teamAId === team.id ? "A" : tie.teamBId === team.id ? "B" : null;
+    if (!side) return;
+    st.stage = r;
+    const opp = findTeam(side === "A" ? tie.teamBId : tie.teamAId);
+    const legs = tie.isSingleMatch ? [[tie.leg1, ""]] : [[tie.leg1, "leg1"], [tie.leg2, "leg2"]];
+    legs.forEach(([leg, lbl]) => {
+      if (!legComplete(leg)) return;
+      const f = Number(side === "A" ? leg.scoreA : leg.scoreB), a = Number(side === "A" ? leg.scoreB : leg.scoreA);
+      st.played++; st.gf += f; st.ga += a;
+      if (f > a) st.w++; else if (f === a) st.d++; else st.l++;
+      st.results.push({ round: r, leg: lbl, opp, f, a });
+    });
+    const pA = tie.penalties.scoreA, pB = tie.penalties.scoreB;
+    if (tieNeedsPenalties(tie) && pA !== null && pA !== "" && pB !== null && pB !== "") {
+      st.pens.push({ round: r, f: Number(side === "A" ? pA : pB), a: Number(side === "A" ? pB : pA), opp });
+    }
+    const winner = tieWinnerId(tie);
+    if (winner && winner !== team.id) st.status = "out";
+    else if (winner === team.id) st.status = r === "final" ? "champion" : "qualified";
+    else st.status = "running";
+  }));
+  return st;
+}
+function teamStageLabel(st) {
+  if (!st.stage) return t("ts_not_in");
+  const r = t("ts_r_" + st.stage);
+  if (st.status === "champion") return t("ts_champion");
+  if (st.status === "out") return t("ts_out") + " " + r;
+  if (st.status === "qualified") return t("ts_qualified") + " " + r;
+  return t("ts_running") + " · " + r;
+}
+function teamSummaryHtml(team) {
+  const st = teamStats(team);
+  const diff = st.gf - st.ga;
+  /* Meilleur buteur : liste officielle des buteurs, sinon effectif. */
+  const pool = team.players.filter(p => p.isScorer).length ? team.players.filter(p => p.isScorer) : team.players;
+  const best = pool.slice().sort((a, b) => (b.goals || 0) - (a.goals || 0))[0];
+  const next = cur().matches.filter(m => {
+    const mt = matchTeams(m);
+    return ((mt.a && mt.a.id === team.id) || (mt.b && mt.b.id === team.id)) && new Date(m.startsAt).getTime() >= Date.now() - 3 * 3600 * 1000 && m.status !== "annule" && m.status !== "termine";
+  }).sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt))[0];
+  const nextMt = next ? matchTeams(next) : null;
+  const nextOpp = nextMt ? (nextMt.a && nextMt.a.id === team.id ? nextMt.b : nextMt.a) : null;
+  const form = st.results.slice(-5).map(r => r.f > r.a ? ["W", "win"] : r.f === r.a ? ["D", "draw"] : ["L", "loss"]);
+  const formLetter = { W: t("ts_w1"), D: t("ts_d1"), L: t("ts_l1") };
+
+  return '<div class="team-summary">' +
+    '<div class="ts-badges">' +
+      '<span class="ts-stage ts-'+st.status+'">'+esc(teamStageLabel(st))+'</span>' +
+      (form.length ? '<span class="ts-form" title="'+esc(t("ts_form"))+'">'+form.map(f => '<i class="'+f[1]+'">'+formLetter[f[0]]+'</i>').join("")+'</span>' : '') +
+    '</div>' +
+    '<div class="ts-grid">' +
+      '<div class="ts-stat"><b>'+st.played+'</b><span>'+t("ts_played")+'</span></div>' +
+      '<div class="ts-stat"><b>'+st.w+'<em>-</em>'+st.d+'<em>-</em>'+st.l+'</b><span>'+t("ts_wdl")+'</span></div>' +
+      '<div class="ts-stat"><b class="fin-in">'+st.gf+'</b><span>'+t("ts_gf")+'</span></div>' +
+      '<div class="ts-stat"><b class="fin-out">'+st.ga+'</b><span>'+t("ts_ga")+'</span></div>' +
+      '<div class="ts-stat"><b>'+(diff > 0 ? "+" : "")+diff+'</b><span>'+t("ts_diff")+'</span></div>' +
+      '<div class="ts-stat"><b>'+(st.played ? (st.gf / st.played).toFixed(1).replace(".", LANG === "en" ? "." : ",") : "0")+'</b><span>'+t("ts_avg")+'</span></div>' +
+    '</div>' +
+    '<div class="ts-cols">' +
+      '<div class="ts-box"><h4>'+t("ts_results")+'</h4>' +
+        (st.results.length ? st.results.slice().reverse().map(r =>
+          '<div class="ts-res"><span class="ts-dot '+(r.f > r.a ? "win" : r.f === r.a ? "draw" : "loss")+'"></span>' +
+          '<span class="ts-res-txt">'+esc(roundLabel(r.round))+(r.leg ? ' · '+t(r.leg) : '')+' · '+esc(r.opp ? r.opp.name : t("tbd"))+'</span><b>'+r.f+' - '+r.a+'</b></div>').join("") +
+          st.pens.map(p => '<div class="ts-res"><span class="ts-dot '+(p.f > p.a ? "win" : "loss")+'"></span><span class="ts-res-txt">'+t("ts_pens")+' · '+esc(roundLabel(p.round))+'</span><b>'+p.f+' - '+p.a+'</b></div>').join("")
+          : '<p class="empty-note" style="margin:0">'+t("ts_no_match")+'</p>') +
+      '</div>' +
+      '<div class="ts-box">' +
+        '<h4>'+t("ts_next")+'</h4>' +
+        (next ? '<p class="ts-next"><b>'+esc(nextOpp ? nextOpp.name : t("tbd"))+'</b><br/>'+esc(new Date(next.startsAt).toLocaleDateString(loc(), { weekday: "long", day: "numeric", month: "long" }))+' · '+fmtTime(next.startsAt)+(next.venue ? ' · '+esc(next.venue) : '')+'</p>'
+              : '<p class="empty-note" style="margin:0 0 12px">'+t("ts_no_next")+'</p>') +
+        '<h4>'+t("ts_best")+'</h4>' +
+        (best && (best.goals || 0) > 0 ? '<p class="ts-next"><b>'+esc(best.firstName+' '+best.lastName)+'</b> · '+best.goals+' '+t("goals_lc")+'</p>' : '<p class="empty-note" style="margin:0">—</p>') +
+        (team.institution ? '<h4>'+t("ts_school")+'</h4><p class="ts-next">'+esc(team.institution)+'</p>' : '') +
+      '</div>' +
+    '</div>' +
+    '<h3 class="ts-squad">'+t("ts_squad")+'</h3>' +
+  '</div>';
+}
+
 /* ---------------- ESPACE CADRES : TABLEAU DE BORD ---------------- */
 const TAB_HELP = {
   "bracket":       "Saisir les scores et suivre le tableau final.",
@@ -3397,6 +3616,7 @@ const TAB_HELP = {
   "finance":       "Recettes, dépenses, inscriptions et solde.",
   "messages":      "Formulaire de contact : lire, transmettre, traiter.",
   "announcements": "Annonces internes aux cadres.",
+  "journal":       "Qui a fait quoi, et quand, sur tout le site.",
   "staff":         "Comptes des cadres et leurs postes.",
 };
 /* Outils prévus dans les prochaines étapes, par poste. */
@@ -3458,6 +3678,7 @@ function renderDashboardTab(main) {
     btn.disabled = false;
     if (!ok) return;
     passForm.reset(); passForm.style.display = "none";
+    db.logSelf("mot_de_passe", (state.staff.fullName || adminEmail || "") + " (changé par lui-même)");
     toast("Votre mot de passe est modifié. Utilisez-le à la prochaine connexion.", "success");
   };
   fillDashboardInbox();
@@ -3624,6 +3845,7 @@ function openAdminGate() {
     }
     adminEmail = data.user.email;
     applyStaff(profile);
+    db.logSelf("connexion", profile.fullName || data.user.email);
     state.tab = "dashboard";
     root.innerHTML = "";
     if (location.hash === "#admin") history.replaceState(null, "", location.pathname);
@@ -3680,6 +3902,7 @@ function renderAll() {
   else if (state.tab === "finance" && canTab("finance")) renderFinanceTab(content);
   else if (state.tab === "messages" && canTab("messages")) renderMessagesTab(content);
   else if (state.tab === "announcements" && canTab("announcements")) renderAnnouncementsTab(content);
+  else if (state.tab === "journal" && canTab("journal")) renderJournalTab(content);
   else if (state.tab === "contact") renderContactTab(content);
   else if (state.tab === "scorers") renderScorersTab(content);
   else if (state.tab === "assists") renderAssistsTab(content);
