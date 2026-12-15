@@ -1432,10 +1432,6 @@ function renderTeamDetail(main, team) {
     (canManageTeams() ? '<button class="btn btn-danger" id="delete-team">'+icon("trash",15)+' Supprimer l\u2019équipe</button>' : '');
   wrap.appendChild(head);
 
-  const summary = document.createElement("div");
-  summary.innerHTML = teamSummaryHtml(team);
-  wrap.appendChild(summary.firstChild);
-  wrap.insertAdjacentHTML("beforeend", teamLineupHtml(team) + teamRankingHtml(team) + '<h3 class="ts-squad">'+t("ts_squad")+'</h3>');
 
   const grid = document.createElement("div");
   grid.className = "players-grid";
@@ -1451,7 +1447,6 @@ function renderTeamDetail(main, team) {
         '<select id="edit-pos" style="font-size:12px;padding:6px 8px">'+POSITIONS.map(pos=>'<option value="'+pos+'"'+(pos===p.position?' selected':'')+'>'+esc(posLabel(pos))+'</option>').join("")+'</select>' +
         '<input type="number" id="edit-num" value="'+p.number+'" style="width:56px;font-size:12px;padding:6px 8px"/>' +
         '<input type="number" id="edit-goals" value="'+p.goals+'" style="width:56px;font-size:12px;padding:6px 8px" title="Buts"/>' +
-        '<label class="tc-starter-chk"><input type="checkbox" id="edit-starter"'+(p.starter ? ' checked' : '')+'/> '+t("tc_starter")+'</label>' +
         '<button class="btn btn-primary btn-sm" id="save-player">'+icon("check",14)+'</button>' +
         '</div></div>';
       grid.appendChild(row);
@@ -1462,14 +1457,9 @@ function renderTeamDetail(main, team) {
           position: row.querySelector("#edit-pos").value,
           number: Number(row.querySelector("#edit-num").value) || 0,
           goals: Number(row.querySelector("#edit-goals").value) || 0,
-          starter: row.querySelector("#edit-starter").checked,
         };
-        if (patch.starter && !p.starter && squadOf(team).filter(x => x.starter).length >= 11) {
-          toast("Déjà 11 titulaires : décochez d’abord un autre joueur", "error"); return;
-        }
         const ok = await run(db.updatePlayer(p.id, patch), "Joueur non enregistré");
         if (!ok) return;
-        p.starter = patch.starter;
         p.firstName = patch.first_name; p.lastName = patch.last_name;
         p.position = patch.position; p.number = patch.number; p.goals = patch.goals;
         state.editingPlayerId = null;
@@ -1479,7 +1469,7 @@ function renderTeamDetail(main, team) {
       row.innerHTML =
         '<div class="player-num">'+p.number+'</div>' +
         '<div style="flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:8px">' +
-        '<div style="min-width:0"><div class="player-name">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div class="player-sub">'+esc(posLabel(p.position))+' \u00b7 '+p.goals+' '+t("goals_lc")+(p.starter ? ' \u00b7 <span class="tc-tit">'+t("tc_starter")+'</span>' : '')+'</div></div>' +
+        '<div style="min-width:0"><div class="player-name">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div class="player-sub">'+esc(posLabel(p.position))+' \u00b7 '+p.goals+' '+t("goals_lc")+'</div></div>' +
         (state.isAdmin ? '<span class="icon-btn" id="edit-p-'+p.id+'" style="cursor:pointer;flex-shrink:0">'+icon("edit",14)+'</span>' : '') +
         '</div>';
       grid.appendChild(row);
