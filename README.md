@@ -170,6 +170,7 @@ ou `pg_dump` avec la chaîne de connexion de **Project Settings** → **Database
 | `13_inventaire_photos.sql` | Photo des équipements ; sorties et retours aussi par la Chef des opérations et la Coordination (sans pouvoir modifier les fiches) |
 | `14_composition.sql` | Titulaires des équipes (composition sur le terrain dans la fiche d'équipe) |
 | `15_competitions.sql` | Compétitions gérables (éditions, catégories, formats élimination / championnat / groupes, archives), scores des matchs hors tableau, groupes |
+| `16_discipline.sql` | Feuilles de match (buts, passes, cartons), suspensions automatiques, indisponibilités (motif privé), classement fair-play |
 
 ### Fonction serveur
 

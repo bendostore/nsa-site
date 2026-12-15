@@ -77,7 +77,11 @@ const state = {
   editions: { HIGH_SCHOOL: "2026 Championship", UNIVERSITY: "2026 Championship" },
   competitions: DEFAULT_COMPETITIONS.slice(),   /* éditions (Kin Premier Cup 2026…) */
   categories: DEFAULT_CATEGORIES.slice(),       /* catégories à l'intérieur (High School…) */
-  compsReady: false,                            /* vrai si les tables des compétitions existent */
+  compsReady: false,
+  events: [],          /* buts et cartons des feuilles de match */
+  unavail: [],         /* indisponibilités (motif visible par les cadres seulement) */
+  adjust: [],          /* ajustements de suspension décidés par le Directeur */
+  disciplineReady: false,                            /* vrai si les tables des compétitions existent */
   footer: { address: "", social: {} },
   managePlayersTeamId: null,
   partners: [],          /* partenaires affichés sur le site */
@@ -261,6 +265,14 @@ const I18N = {
   st_legend_q: ["Les {n} premiers de chaque groupe (en vert) sont qualifiés.", "The top {n} of each group (in green) qualify."],
   st_legend_ko: ["Compétition à élimination directe : classement général calculé sur tous les matchs joués.", "Knockout competition: overall table based on every match played."],
   ts_league: ["Championnat", "League"],
+  tab_discipline: ["Discipline", "Discipline"], dc_suspended: ["Joueurs suspendus", "Suspended players"], dc_unavailable: ["Joueurs indisponibles", "Unavailable players"],
+  dc_fairplay: ["Classement fair-play", "Fair-play table"], dc_points: ["Points", "Points"], dc_match: ["match", "match"], dc_matches: ["matchs", "matches"],
+  dc_red: ["carton rouge", "red card"], dc_2y: ["2 jaunes dans un match", "2 yellows in one match"], dc_yellows: ["cumul de jaunes", "yellow card accumulation"], dc_decision: ["décision de la commission", "disciplinary decision"],
+  dc_back: ["retour prévu le", "expected back"], dc_unavail1: ["indisponible", "unavailable"],
+  dc_no_susp: ["Aucun joueur suspendu.", "No suspended players."], dc_no_unavail: ["Aucun joueur indisponible.", "No unavailable players."],
+  dc_no_fp: ["Le classement fair-play se remplira avec les feuilles de match.", "The fair-play table will fill up with the match sheets."],
+  dc_legend: ["Fair-play : jaune = 1 point, rouge = 3 points ; l\u2019équipe la plus disciplinée (le moins de points) est en tête. Suspensions : {yl} jaunes = {yb} match(s), rouge ou 2 jaunes dans un match = {rb} match(s).", "Fair play: yellow = 1 point, red = 3 points; the most disciplined team (fewest points) is on top. Suspensions: {yl} yellows = {yb} match(es), red or 2 yellows in a match = {rb} match(es)."],
+  ev_details: ["Détails", "Details"], ev_pen: ["penalty", "penalty"], ev_assist: ["passe", "assist"],
   tc_partial: ["Titulaires choisis : {n}/11. Les places restantes sont complétées automatiquement.", "Starters picked: {n}/11. Remaining spots are filled automatically."], tc_formation: ["Formation", "Formation"], ts_pens: ["Tirs au but", "Penalties"],
   ts_no_match: ["Aucun match joué pour le moment.", "No matches played yet."], ts_no_next: ["Pas encore programmé.", "Not scheduled yet."],
   ts_form: ["Forme (5 derniers matchs)", "Form (last 5 matches)"], ts_w1: ["V", "W"], ts_d1: ["N", "D"], ts_l1: ["D", "L"],
@@ -430,8 +442,11 @@ const db = {
         id: r.id, tieId: r.tie_id, leg: r.leg, teamAId: r.team_a_id, teamBId: r.team_b_id,
         startsAt: r.starts_at, venue: r.venue || "", status: r.status || "prevu", notes: r.notes || "",
         scoreA: r.score_a == null ? null : r.score_a, scoreB: r.score_b == null ? null : r.score_b,
+        sheetValidated: r.sheet_validated === true,
       });
     });
+
+    await this.loadDiscipline();
 
     const S = {};
     settingsRes.data.forEach(r => { S[r.key] = r.value || ""; });
@@ -473,11 +488,42 @@ const db = {
         id: r.id, competitionId: r.competition_id, name: r.name, format: r.format || "elimination",
         theme: r.theme || "violet", editionLabel: r.edition_label || "", trophyUrl: r.trophy_url || "",
         qualifiers: r.qualifiers || 2, sortOrder: r.sort_order || 0,
+        yellowLimit: r.yellow_limit || 2, yellowBan: r.yellow_ban == null ? 1 : r.yellow_ban, redBan: r.red_ban == null ? 1 : r.red_ban,
       }));
     }
     COMPS = state.categories.map(c => c.id);
     pickDefaultCategory();
   },
+  /* --- feuilles de match, indisponibilités, suspensions (supabase/16_discipline.sql) --- */
+  async loadDiscipline() {
+    const [ev, adj, un] = await Promise.all([
+      sb.from("match_events").select("*").order("minute", { ascending: true }),
+      sb.from("suspension_adjustments").select("*").order("created_at", { ascending: true }),
+      /* Le public lit la vue sans motif ; les cadres lisent la table complète. */
+      sb.from(isStaff() ? "player_unavailability" : "player_unavailability_public").select("*").order("start_date", { ascending: false }),
+    ]);
+    if (ev.error || adj.error || un.error) {
+      console.warn("discipline indisponible", (ev.error || adj.error || un.error).message);
+      state.disciplineReady = false; state.events = []; state.adjust = []; state.unavail = [];
+      return;
+    }
+    state.disciplineReady = true;
+    state.events = ev.data.map(r => ({
+      id: r.id, matchId: r.match_id, kind: r.kind, minute: r.minute, teamId: r.team_id,
+      playerId: r.player_id, playerName: r.player_name || "", assistId: r.assist_player_id, assistName: r.assist_name || "",
+      penalty: !!r.penalty,
+    }));
+    state.adjust = adj.data.map(r => ({ id: r.id, playerId: r.player_id, matches: r.matches, reason: r.reason || "", at: r.created_at }));
+    state.unavail = un.data.map(r => ({ id: r.id, playerId: r.player_id, reason: r.reason || "", start: r.start_date, end: r.end_date || null, note: r.note || "" }));
+  },
+  insertEvent(row) { return sb.from("match_events").insert(row); },
+  deleteEvent(id) { return sb.from("match_events").delete().eq("id", id); },
+  insertUnavail(row) { return sb.from("player_unavailability").insert(row); },
+  updateUnavail(id, patch) { return sb.from("player_unavailability").update(patch).eq("id", id); },
+  deleteUnavail(id) { return sb.from("player_unavailability").delete().eq("id", id); },
+  insertAdjust(row) { return sb.from("suspension_adjustments").insert(row); },
+  deleteAdjust(id) { return sb.from("suspension_adjustments").delete().eq("id", id); },
+
   insertCompetition(row) { return sb.from("competitions").insert(row); },
   updateCompetition(id, patch) { return sb.from("competitions").update(patch).eq("id", id); },
   deleteCompetition(id) { return sb.from("competitions").delete().eq("id", id); },
@@ -864,26 +910,42 @@ function findTieAnywhere(tieId) {
   }
   return null;
 }
-function computeTopScorers(teams) {
-  const all = [];
-  teams.forEach(team => team.players.forEach(p => { if (p.isScorer) all.push(Object.assign({}, p, { teamName: team.name, institution: team.institution, teamId: team.id })); }));
-  return all.sort((a,b) => b.goals - a.goals).slice(0, 10);
+/* Buteurs et passeurs : listes saisies à la main + feuilles de match validées
+   (réunies par équipe et par nom : une personne = une ligne). */
+function sheetTops(teams, field) {
+  const normName = s => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
+  const flag = field === "goals" ? "isScorer" : "isAssister";
+  const all = [], byKey = new Map();
+  teams.forEach(team => team.players.forEach(p => {
+    if (!p[flag]) return;
+    const e = Object.assign({}, p, { teamName: team.name, institution: team.institution, teamId: team.id, manual: p[field] || 0, fromSheets: 0 });
+    all.push(e); byKey.set(team.id + "|" + normName(playerLabel(p)), e);
+  }));
+  const teamIds = new Set(teams.map(t => t.id));
+  const cat = teams[0] ? teams[0].competition : state.competition;
+  validatedEvents(cat).filter(e => e.kind === "but").forEach(ev => {
+    const pid = field === "goals" ? ev.playerId : ev.assistId;
+    const name = field === "goals" ? ev.playerName : ev.assistName;
+    if (!pid && !name) return;
+    if (!teamIds.has(ev.teamId)) return;
+    const team = teams.find(t => t.id === ev.teamId);
+    const found = pid ? findPlayerAny(pid) : null;
+    const label = found ? playerLabel(found.player) : name;
+    const key = ev.teamId + "|" + normName(label);
+    let e = byKey.get(key);
+    if (!e) {
+      const pl = found ? found.player : { firstName: label, lastName: "", number: 0, position: "" };
+      e = { id: "auto-" + key, auto: true, firstName: pl.firstName, lastName: pl.lastName, number: pl.number, position: pl.position, photoUrl: null,
+            teamName: team.name, institution: team.institution, teamId: team.id, manual: 0, fromSheets: 0 };
+      all.push(e); byKey.set(key, e);
+    }
+    e.fromSheets++;
+  });
+  all.forEach(e => { e[field] = e.manual + e.fromSheets; });
+  return all.filter(e => e[field] > 0 || !e.auto).sort((a, b) => b[field] - a[field]).slice(0, 10);
 }
-function computeTopAssists(teams) {
-  const all = [];
-  teams.forEach(team => team.players.forEach(p => { if (p.isAssister) all.push(Object.assign({}, p, { teamName: team.name, institution: team.institution, teamId: team.id })); }));
-  return all.sort((a,b) => b.assists - a.assists).slice(0, 10);
-}
-function computeTopAssists(teams) {
-  const all = [];
-  teams.forEach(team => team.players.forEach(p => { if (p.isAssister) all.push(Object.assign({}, p, { teamName: team.name, institution: team.institution, teamId: team.id })); }));
-  return all.sort((a,b) => b.assists - a.assists).slice(0, 10);
-}
-function computeTopAssists(teams) {
-  const all = [];
-  teams.forEach(team => team.players.forEach(p => { if (p.isAssister) all.push(Object.assign({}, p, { teamName: team.name, institution: team.institution, teamId: team.id })); }));
-  return all.sort((a,b) => b.assists - a.assists).slice(0, 10);
-}
+function computeTopScorers(teams) { return sheetTops(teams, "goals"); }
+function computeTopAssists(teams) { return sheetTops(teams, "assists"); }
 
 /* Enregistrement différé du tableau final : l'admin peut taper plusieurs
    scores d'affilée, on n'écrit en base qu'une fois la frappe terminée. */
@@ -990,7 +1052,7 @@ function renderHeader() {
 
   const tabsEl = document.getElementById("tabs");
   tabsEl.innerHTML = "";
-  const pub = ["home","news","calendar","standings","teams","scorers","assists","partners","contact"].map(k => [k, t("tab_" + k)]);
+  const pub = ["home","news","calendar","standings"].concat(state.disciplineReady ? ["discipline"] : []).concat(["teams","scorers","assists","partners","contact"]).map(k => [k, t("tab_" + k)]);
   const adm = STAFF_TABS.filter(t => t[2]()).map(t => [t[0], t[1]]);
   const list = isStaff() ? adm.concat(pub) : pub;
   list.forEach(([key,label]) => {
@@ -1224,7 +1286,7 @@ function renderTopScorers(teams, container, editable) {
   scorers.forEach((p, i) => {
     const row = document.createElement("div");
     row.className = "scorer-row" + (i === 0 ? " top" : "");
-    if (editable && editingScorerId === p.id) {
+    if (editable && !p.auto && editingScorerId === p.id) {
       row.innerHTML =
         '<div class="scorer-rank">'+(i+1)+'</div>' +
         scorerAvatarHtml(p) +
@@ -1235,7 +1297,8 @@ function renderTopScorers(teams, container, editable) {
           '<input type="file" id="sc-photo" accept="image/*" style="font-size:11.5px"/>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:6px">' +
-          '<input type="number" id="sc-goals" value="'+p.goals+'" style="width:52px;padding:6px 8px;font-size:13px;text-align:center"/>' +
+          '<input type="number" id="sc-goals" value="'+p.manual+'" title="Buts saisis à la main" style="width:52px;padding:6px 8px;font-size:13px;text-align:center"/>' +
+          (p.fromSheets ? '<span class="sheet-hint">+'+p.fromSheets+' feuilles</span>' : '') +
           '<button class="btn btn-primary btn-sm" id="sc-save">'+icon("check",14)+'</button>' +
         '</div>';
       container.appendChild(row);
@@ -1272,14 +1335,14 @@ function renderTopScorers(teams, container, editable) {
       row.innerHTML =
         '<div class="scorer-rank">'+(i+1)+'</div>' +
         scorerAvatarHtml(p) +
-        '<div class="scorer-info"><div style="font-weight:700;font-size:15px">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div style="color:var(--textDim);font-size:12.5px">'+esc(p.teamName)+'</div></div>' +
+        '<div class="scorer-info"><div style="font-weight:700;font-size:15px">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div style="color:var(--textDim);font-size:12.5px">'+esc(p.teamName)+(editable && p.fromSheets ? ' · <span class="sheet-hint">'+(p.manual ? p.manual+' à la main + ' : '')+p.fromSheets+' via les feuilles de match</span>' : '')+'</div></div>' +
         '<div class="scorer-goals"><div class="n" style="display:flex;align-items:center;gap:8px;justify-content:flex-end">'+soccerBallIcon(28)+p.goals+'</div><div class="label">'+t("goals_uc")+'</div></div>' +
-        (editable ? (
+        (editable && !p.auto ? (
           '<span class="icon-btn" id="edit-sc-'+p.id+'" style="cursor:pointer;margin-left:8px">'+icon("edit",14)+'</span>' +
           (canManageTeams() ? '<span class="icon-btn danger" id="del-sc-'+p.id+'" style="cursor:pointer;margin-left:6px">'+icon("trash",14)+'</span>' : '')
         ) : "");
       container.appendChild(row);
-      if (editable) {
+      if (editable && !p.auto) {
         row.querySelector("#edit-sc-"+p.id).onclick = () => { editingScorerId = p.id; renderTopScorers(teams, container, editable); };
         const delsc = row.querySelector("#del-sc-"+p.id);
         if (delsc) delsc.onclick = async () => {
@@ -1618,7 +1681,7 @@ function renderTopAssists(teams, container, editable) {
   assisters.forEach((p, i) => {
     const row = document.createElement("div");
     row.className = "scorer-row" + (i === 0 ? " top" : "");
-    if (editable && editingAssisterId === p.id) {
+    if (editable && !p.auto && editingAssisterId === p.id) {
       row.innerHTML =
         '<div class="scorer-rank">'+(i+1)+'</div>' +
         scorerAvatarHtml(p) +
@@ -1629,7 +1692,8 @@ function renderTopAssists(teams, container, editable) {
           '<input type="file" id="as-photo" accept="image/*" style="font-size:11.5px"/>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:6px">' +
-          '<input type="number" id="as-assists" value="'+p.assists+'" style="width:52px;padding:6px 8px;font-size:13px;text-align:center"/>' +
+          '<input type="number" id="as-assists" value="'+p.manual+'" title="Passes saisies à la main" style="width:52px;padding:6px 8px;font-size:13px;text-align:center"/>' +
+          (p.fromSheets ? '<span class="sheet-hint">+'+p.fromSheets+' feuilles</span>' : '') +
           '<button class="btn btn-primary btn-sm" id="as-save">'+icon("check",14)+'</button>' +
         '</div>';
       container.appendChild(row);
@@ -1666,14 +1730,14 @@ function renderTopAssists(teams, container, editable) {
       row.innerHTML =
         '<div class="scorer-rank">'+(i+1)+'</div>' +
         scorerAvatarHtml(p) +
-        '<div class="scorer-info"><div style="font-weight:700;font-size:15px">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div style="color:var(--textDim);font-size:12.5px">'+esc(p.teamName)+'</div></div>' +
+        '<div class="scorer-info"><div style="font-weight:700;font-size:15px">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div style="color:var(--textDim);font-size:12.5px">'+esc(p.teamName)+(editable && p.fromSheets ? ' · <span class="sheet-hint">'+(p.manual ? p.manual+' à la main + ' : '')+p.fromSheets+' via les feuilles de match</span>' : '')+'</div></div>' +
         '<div class="scorer-goals"><div class="n" style="display:flex;align-items:center;gap:8px;justify-content:flex-end">'+soccerBallIcon(28)+p.assists+'</div><div class="label">'+t("assists_uc")+'</div></div>' +
-        (editable ? (
+        (editable && !p.auto ? (
           '<span class="icon-btn" id="edit-as-'+p.id+'" style="cursor:pointer;margin-left:8px">'+icon("edit",14)+'</span>' +
           (canManageTeams() ? '<span class="icon-btn danger" id="del-as-'+p.id+'" style="cursor:pointer;margin-left:6px">'+icon("trash",14)+'</span>' : '')
         ) : "");
       container.appendChild(row);
-      if (editable) {
+      if (editable && !p.auto) {
         row.querySelector("#edit-as-"+p.id).onclick = () => { editingAssisterId = p.id; renderTopAssists(teams, container, editable); };
         const delas = row.querySelector("#del-as-"+p.id);
         if (delas) delas.onclick = async () => {
@@ -2012,7 +2076,8 @@ function renderManageTeamsTab(main) {
       '<button class="btn btn-primary" id="mp-add-btn">'+icon("plus",15)+' Ajouter le joueur</button>' +
     '</div>' +
     '<div class="manage-list" id="mp-player-list" style="max-height:320px"></div>' +
-    '</div>';
+    '</div>' +
+    '<div id="dispo-root"></div>';
 
   const seedBtn = document.getElementById("seed-demo-btn");
   if (seedBtn) seedBtn.onclick = () => seedDemoTeams();
@@ -2098,6 +2163,101 @@ function renderManageTeamsTab(main) {
     selectedTeam.players.push(player);
     renderManageTeamsTab(main);
   };
+  renderAvailabilityPanel(main, selectedTeam);
+}
+
+/* Disponibilité des joueurs de l'équipe choisie : indisponibilités (motif privé),
+   suspensions en cours et décisions du Directeur. */
+function renderAvailabilityPanel(main, team) {
+  const root = document.getElementById("dispo-root");
+  if (!root || !team || !canEditSheets()) return;
+  if (!state.disciplineReady) {
+    root.innerHTML = '<div class="panel"><h3>Disponibilité des joueurs</h3><p class="empty-note" style="margin:0">Lancez d’abord le script <b>supabase/16_discipline.sql</b> dans Supabase.</p></div>';
+    return;
+  }
+  const squad = team.players.filter(p => !p.isScorer && !p.isAssister);
+  const ids = new Set(squad.map(p => p.id));
+  const today = todayStr();
+  const list = state.unavail.filter(u => ids.has(u.playerId)).sort((a, b) => (b.start || "").localeCompare(a.start || ""));
+  const disc = computeDiscipline();
+  const susp = squad.map(p => ({ p, r: disc.players.get(p.id) })).filter(x => x.r && (x.r.remaining > 0 || x.r.yellows || x.r.reds));
+  const adj = state.adjust.filter(a => ids.has(a.playerId));
+  const director = can("dir_sport");
+  const pname = id => { const p = squad.find(x => x.id === id); return p ? playerLabel(p) : "?"; };
+  const opts = squad.map(p => '<option value="'+esc(p.id)+'">'+(p.number ? p.number + ' · ' : '')+esc(playerLabel(p))+'</option>').join("");
+  const cat = curCat();
+  root.innerHTML =
+    '<div class="panel"><h3>Disponibilité des joueurs · '+esc(team.name)+'</h3>' +
+      '<p class="desc">Le public voit seulement « indisponible » et la date de retour. Le motif et la note restent visibles par les cadres.</p>' +
+      '<div class="field-row"><select class="dp-player" style="flex:1 1 200px">'+opts+'</select>' +
+        '<select class="dp-reason" style="flex:0 0 170px">'+Object.keys(UNAVAIL_REASONS).map(k => '<option value="'+k+'">'+UNAVAIL_REASONS[k]+'</option>').join("")+'</select>' +
+        '<input type="date" class="dp-start" value="'+today+'" title="Depuis le" style="flex:0 0 165px"/>' +
+        '<input type="date" class="dp-end" title="Retour prévu (facultatif)" style="flex:0 0 165px"/></div>' +
+      '<div class="field-row"><input type="text" class="dp-note" placeholder="Note privée (facultatif)"/>' +
+        '<button class="btn btn-primary dp-add">'+icon("plus",15)+' Déclarer indisponible</button></div>' +
+      (list.length ? '<table class="staff-table"><thead><tr><th>Joueur</th><th>Motif</th><th>Depuis</th><th>Retour prévu</th><th>Note</th><th></th></tr></thead><tbody>' +
+        list.map(u => {
+          const active = u.start <= today && (!u.end || u.end >= today);
+          return '<tr data-u="'+esc(u.id)+'"><td><b>'+esc(pname(u.playerId))+'</b>'+(active ? ' <span class="st-badge warn">indisponible</span>' : ' <span class="st-badge on">disponible</span>')+'</td>' +
+            '<td>'+esc(UNAVAIL_REASONS[u.reason] || u.reason)+'</td><td>'+fmtShortDate(u.start)+'</td><td>'+(u.end ? fmtShortDate(u.end) : '—')+'</td><td>'+esc(u.note)+'</td>' +
+            '<td class="eq-actions">'+(active ? '<button class="btn btn-subtle btn-sm dp-back">De retour</button>' : '')+'<button class="icon-btn danger dp-del" title="Supprimer">'+icon("trash",14)+'</button></td></tr>';
+        }).join("") + '</tbody></table>' : '<p class="empty-note" style="margin:0">Aucune indisponibilité déclarée.</p>') +
+    '</div>' +
+    '<div class="panel"><h3>Cartons et suspensions · '+esc(team.name)+'</h3>' +
+      '<p class="desc">Calculés à partir des feuilles de match validées. Règle de '+esc(compLabel())+' : '+cat.yellowLimit+' jaunes = '+cat.yellowBan+' match(s), rouge (ou 2 jaunes dans un match) = '+cat.redBan+' match(s).</p>' +
+      (susp.length ? '<table class="staff-table"><thead><tr><th>Joueur</th><th>Jaunes</th><th>Rouges</th><th>Suspension restante</th></tr></thead><tbody>' +
+        susp.map(x => '<tr><td><b>'+esc(playerLabel(x.p))+'</b></td><td>'+x.r.yellows+'</td><td>'+x.r.reds+'</td><td>'+(x.r.remaining > 0 ? '<span class="st-badge">'+x.r.remaining+' match(s)</span>' : '—')+'</td></tr>').join("") +
+        '</tbody></table>' : '<p class="empty-note" style="margin:0">Aucun carton pour le moment.</p>') +
+      (director ?
+        '<h4 class="cp-sub">Décision du Directeur</h4>' +
+        '<div class="field-row"><select class="ad-player" style="flex:1 1 200px">'+opts+'</select>' +
+          '<input type="number" class="ad-n" min="-20" max="20" placeholder="+/- matchs" style="flex:0 0 120px" title="Positif : ajoute des matchs de suspension. Négatif : en retire."/>' +
+          '<input type="text" class="ad-reason" placeholder="Motif (ex. décision de la commission)"/>' +
+          '<button class="btn btn-primary ad-add">Enregistrer</button></div>' +
+        (adj.length ? adj.map(a => '<div class="manage-row" data-a="'+esc(a.id)+'"><div class="left"><span><b>'+esc(pname(a.playerId))+'</b> : '+(a.matches > 0 ? '+' : '')+a.matches+' match(s)'+(a.reason ? ' · '+esc(a.reason) : '')+' <span class="eq-sub" style="display:inline">('+fmtShortDate(a.at.slice(0, 10))+')</span></span></div><button class="icon-btn danger ad-del" title="Annuler">'+icon("trash",14)+'</button></div>').join("") : '')
+      : '') +
+    '</div>';
+
+  const v = c => root.querySelector(c).value;
+  root.querySelector(".dp-add").onclick = async () => {
+    if (!v(".dp-player")) { toast("Choisissez le joueur", "error"); return; }
+    const end = v(".dp-end") || null, start = v(".dp-start") || today;
+    if (end && end < start) { toast("La date de retour doit être après la date de début", "error"); return; }
+    const row = { id: "un-" + Date.now(), player_id: v(".dp-player"), reason: v(".dp-reason"), start_date: start, end_date: end, note: v(".dp-note").trim() };
+    if (!(await run(db.insertUnavail(row), "Indisponibilité non enregistrée"))) return;
+    state.unavail.push({ id: row.id, playerId: row.player_id, reason: row.reason, start, end, note: row.note });
+    toast("Indisponibilité enregistrée", "success");
+    renderManageTeamsTab(main);
+  };
+  root.querySelectorAll("tr[data-u]").forEach(tr => {
+    const u = state.unavail.find(x => x.id === tr.dataset.u);
+    const back = tr.querySelector(".dp-back");
+    if (back) back.onclick = async () => {
+      const y = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+      const end = y < u.start ? u.start : y;
+      if (!(await run(db.updateUnavail(u.id, { end_date: end }), "Retour non enregistré"))) return;
+      u.end = end; renderManageTeamsTab(main);
+    };
+    tr.querySelector(".dp-del").onclick = async () => {
+      if (!confirm("Supprimer cette indisponibilité ?")) return;
+      if (!(await run(db.deleteUnavail(u.id), "Indisponibilité non supprimée"))) return;
+      state.unavail = state.unavail.filter(x => x.id !== u.id); renderManageTeamsTab(main);
+    };
+  });
+  const adAdd = root.querySelector(".ad-add");
+  if (adAdd) adAdd.onclick = async () => {
+    const n = Math.trunc(Number(v(".ad-n")));
+    if (!n || Math.abs(n) > 20) { toast("Indiquez un nombre de matchs (ex. 2, ou -1 pour en retirer)", "error"); return; }
+    const row = { id: "sa-" + Date.now(), player_id: v(".ad-player"), matches: n, reason: v(".ad-reason").trim() };
+    if (!(await run(db.insertAdjust(row), "Décision non enregistrée"))) return;
+    state.adjust.push({ id: row.id, playerId: row.player_id, matches: n, reason: row.reason, at: new Date().toISOString() });
+    toast("Décision enregistrée", "success"); renderManageTeamsTab(main);
+  };
+  root.querySelectorAll("[data-a]").forEach(r => r.querySelector(".ad-del").onclick = async () => {
+    if (!confirm("Annuler cette décision ?")) return;
+    if (!(await run(db.deleteAdjust(r.dataset.a), "Décision non annulée"))) return;
+    state.adjust = state.adjust.filter(a => a.id !== r.dataset.a); renderManageTeamsTab(main);
+  });
 }
 
 /* Crée les 16 équipes du prototype pour la compétition courante. */
@@ -2330,7 +2490,8 @@ function matchRowHtml(m, admin) {
   const score = matchScore(m, mt.tie);
   const stage = mt.tie ? roundLabel(mt.tie.round) + (m.leg ? (m.leg === 1 ? " · " + t("leg1") : " · " + t("leg2")) : "")
     : (catFormat() === "groupes" && mt.a && mt.b && mt.a.group && mt.a.group === mt.b.group ? t("group") + " " + mt.a.group : "");
-  return '<div class="cal-row'+(m.status === "annule" ? " cancelled" : "")+'" data-id="'+m.id+'">' +
+  const hasEv = m.sheetValidated && eventsOf(m.id).length;
+  return '<div class="cal-row'+(m.status === "annule" ? " cancelled" : "")+(!admin && hasEv ? " has-ev" : "")+'" data-id="'+m.id+'">' +
     '<div class="cal-time"><b>'+fmtTime(m.startsAt)+'</b>'+(m.venue ? '<span>'+esc(m.venue)+'</span>' : '')+'</div>' +
     '<div class="cal-teams">' +
       '<div class="cal-team">'+crestHtml(mt.a || "?", 30)+'<span>'+esc(mt.a ? mt.a.name : t("tbd"))+'</span></div>' +
@@ -2339,10 +2500,11 @@ function matchRowHtml(m, admin) {
     '</div>' +
     (admin
       ? '<div class="cal-admin">' +
-        (!mt.tie ? '<span class="cal-score-edit" title="Score (match hors tableau)"><input type="number" min="0" class="cal-sa" value="'+(m.scoreA == null ? '' : m.scoreA)+'" placeholder="-"/><span>-</span><input type="number" min="0" class="cal-sb" value="'+(m.scoreB == null ? '' : m.scoreB)+'" placeholder="-"/><button class="btn btn-subtle btn-sm cal-score-save">Score</button></span>' : '') +
+        (state.disciplineReady && canEditSheets() ? '<button class="btn btn-subtle btn-sm cal-sheet'+(state.sheetOpenId === m.id ? ' active' : '')+'">'+icon("edit",13)+' Feuille'+(m.sheetValidated ? ' \u2713' : (eventsOf(m.id).length ? ' ('+eventsOf(m.id).length+')' : ''))+'</button>' : '') +
+        (!mt.tie && !m.sheetValidated ? '<span class="cal-score-edit" title="Score (match hors tableau)"><input type="number" min="0" class="cal-sa" value="'+(m.scoreA == null ? '' : m.scoreA)+'" placeholder="-"/><span>-</span><input type="number" min="0" class="cal-sb" value="'+(m.scoreB == null ? '' : m.scoreB)+'" placeholder="-"/><button class="btn btn-subtle btn-sm cal-score-save">Score</button></span>' : '') +
         '<select class="cal-status">'+Object.keys(MATCH_STATUS).map(k => '<option value="'+k+'"'+(k === m.status ? ' selected' : '')+'>'+MATCH_STATUS[k]+'</option>').join("")+'</select>' +
         '<button class="icon-btn danger cal-del" title="Supprimer">'+icon("trash",15)+'</button></div>'
-      : (m.status !== "prevu" ? '<span class="cal-badge '+m.status+'">'+t("s_" + m.status)+'</span>' : '')) +
+      : (m.status !== "prevu" ? '<span class="cal-badge '+m.status+'">'+t("s_" + m.status)+'</span>' : '') + (hasEv ? '<span class="cal-more">'+t("ev_details")+' \u25BE</span>' : '')) +
     (m.notes ? '<div class="cal-notes">'+esc(m.notes)+'</div>' : '') +
     '</div>';
 }
@@ -2356,6 +2518,121 @@ function matchListHtml(list, admin) {
   });
   return html;
 }
+/* ---------------- FEUILLE DE MATCH (Chef et Directeur des opérations sportives) ---------------- */
+function renderSheet(main, m) {
+  const el = document.getElementById("sheet-panel");
+  if (!el) return;
+  const A = findTeam(m.teamAId), B = findTeam(m.teamBId);
+  if (!A || !B) { el.innerHTML = '<p class="empty-note" style="margin:0">Les deux équipes de ce match ne sont pas encore connues : la feuille s\u2019ouvrira dès qu\u2019elles seront choisies.</p>'; return; }
+  const director = can("dir_sport");
+  const locked = m.sheetValidated && !director;
+  const sc = sheetScore(m);
+  const ev = eventsOf(m.id);
+  const squad = tm => tm.players.filter(p => !p.isScorer && !p.isAssister).sort((a, b) => (a.number || 0) - (b.number || 0));
+  const opts = (tm, withEmpty) => (withEmpty ? '<option value="">'+withEmpty+'</option>' : '') + squad(tm).map(p => '<option value="'+esc(p.id)+'">'+(p.number ? p.number + ' · ' : '')+esc(playerLabel(p))+'</option>').join("");
+  /* Joueurs à ne pas aligner : suspendus et indisponibles des deux équipes. */
+  const disc = computeDiscipline();
+  const today = todayStr();
+  const warn = [];
+  [A, B].forEach(tm => squad(tm).forEach(p => {
+    const r = disc.players.get(p.id);
+    if (r && r.remaining > 0) warn.push(esc(playerLabel(p)) + ' ('+esc(tm.name)+') : suspendu, ' + r.remaining + ' match(s)');
+    const u = state.unavail.find(x => x.playerId === p.id && x.start <= today && (!x.end || x.end >= today));
+    if (u) warn.push(esc(playerLabel(p)) + ' ('+esc(tm.name)+') : ' + esc((UNAVAIL_REASONS[u.reason] || "indisponible").toLowerCase()) + (u.end ? ', retour prévu le ' + fmtShortDate(u.end) : ''));
+  }));
+  const evLine = e => {
+    const ic = e.kind === "but" ? '<span class="ev-ball"></span>' : '<span class="ev-card '+(e.kind === "jaune" ? "y" : "r")+'"></span>';
+    return '<div class="ev-line" data-ev="'+esc(e.id)+'"><span class="ev-min">'+(e.minute != null ? e.minute + "'" : "")+'</span>'+ic+'<span class="ev-who">'+esc(e.playerName || "?")+
+      (e.kind === "but" && e.penalty ? ' <small>(penalty)</small>' : '')+(e.kind === "but" && e.assistName ? ' <small>(passe '+esc(e.assistName)+')</small>' : '')+'</span>' +
+      (!locked ? '<button class="icon-btn danger ev-del" title="Retirer">'+icon("x",13)+'</button>' : '')+'</div>';
+  };
+  el.innerHTML =
+    '<div class="sheet-head"><span>'+esc(A.name)+'</span><b class="sheet-score">'+sc.a+' - '+sc.b+'</b><span>'+esc(B.name)+'</span></div>' +
+    '<div class="sheet-state">'+(m.sheetValidated ? '<span class="st-badge on">Feuille validée</span> Le public voit les buteurs et les cartons de ce match.' : '<span class="st-badge warn">Brouillon</span> Le public ne voit rien tant que le Directeur n\u2019a pas validé.')+'</div>' +
+    (warn.length ? '<div class="sheet-warn">'+icon("shield",14)+' <span><b>À ne pas aligner :</b> '+warn.join(" · ")+'</span></div>' : '') +
+    '<div class="ev-cols sheet-cols"><div>'+(ev.filter(e => e.teamId === A.id).map(evLine).join("") || '<p class="empty-note">Rien pour '+esc(A.name)+'</p>')+'</div>' +
+      '<div>'+(ev.filter(e => e.teamId === B.id).map(evLine).join("") || '<p class="empty-note">Rien pour '+esc(B.name)+'</p>')+'</div></div>' +
+    (!locked ?
+      '<div class="field-row sheet-add">' +
+        '<select class="sh-kind" style="flex:0 0 150px"><option value="but">But</option><option value="jaune">Carton jaune</option><option value="rouge">Carton rouge</option></select>' +
+        '<select class="sh-team" style="flex:1 1 160px"><option value="'+esc(A.id)+'">'+esc(A.name)+'</option><option value="'+esc(B.id)+'">'+esc(B.name)+'</option></select>' +
+        '<select class="sh-player" style="flex:1 1 180px"></select>' +
+        '<input type="number" class="sh-min" min="0" max="150" placeholder="Minute" style="flex:0 0 90px"/>' +
+        '<select class="sh-assist" style="flex:1 1 180px"></select>' +
+        '<label class="eq-check sh-pen-l"><input type="checkbox" class="sh-pen"/> Penalty</label>' +
+        '<button class="btn btn-primary btn-sm sh-add">'+icon("plus",14)+' Ajouter</button></div>' +
+      '<p class="desc" style="margin:0 0 10px">Deux cartons jaunes pour le même joueur dans ce match comptent comme un rouge : inutile d\u2019ajouter un rouge en plus.</p>' : '') +
+    '<div class="sheet-actions">' +
+      (director && !m.sheetValidated ? '<button class="btn btn-primary btn-sm sh-validate">'+icon("check",14)+' Valider la feuille ('+sc.a+' - '+sc.b+')</button>' : '') +
+      (director && m.sheetValidated ? '<button class="btn btn-subtle btn-sm sh-reopen">Rouvrir la feuille</button>' : '') +
+      (!director && !m.sheetValidated ? '<span class="desc">Le Directeur des opérations sportives validera la feuille.</span>' : '') +
+    '</div>';
+
+  const teamSel = el.querySelector(".sh-team"), kindSel = el.querySelector(".sh-kind");
+  const sync = () => {
+    if (!teamSel) return;
+    const tm = teamSel.value === A.id ? A : B;
+    el.querySelector(".sh-player").innerHTML = opts(tm, "Joueur");
+    el.querySelector(".sh-assist").innerHTML = opts(tm, "Passeur (facultatif)");
+    const goal = kindSel.value === "but";
+    el.querySelector(".sh-assist").style.display = goal ? "" : "none";
+    el.querySelector(".sh-pen-l").style.display = goal ? "" : "none";
+  };
+  if (teamSel) { teamSel.onchange = sync; kindSel.onchange = sync; sync(); }
+  const addBtn = el.querySelector(".sh-add");
+  if (addBtn) addBtn.onclick = async () => {
+    const pid = el.querySelector(".sh-player").value, aid = el.querySelector(".sh-assist").value;
+    if (!pid) { toast("Choisissez le joueur", "error"); return; }
+    if (aid && aid === pid) { toast("Le passeur ne peut pas être le buteur", "error"); return; }
+    const minRaw = el.querySelector(".sh-min").value;
+    const kind = kindSel.value;
+    const pl = findPlayerAny(pid), as = aid ? findPlayerAny(aid) : null;
+    const row = {
+      id: "ev-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6), match_id: m.id, kind, team_id: teamSel.value,
+      minute: minRaw === "" ? null : Math.min(150, Math.max(0, Number(minRaw))),
+      player_id: pid, player_name: pl ? playerLabel(pl.player) : "",
+      assist_player_id: kind === "but" && aid ? aid : null, assist_name: kind === "but" && as ? playerLabel(as.player) : "",
+      penalty: kind === "but" && el.querySelector(".sh-pen").checked,
+    };
+    if (!(await run(db.insertEvent(row), "Événement non enregistré"))) return;
+    state.events.push({ id: row.id, matchId: m.id, kind, minute: row.minute, teamId: row.team_id, playerId: pid, playerName: row.player_name,
+      assistId: row.assist_player_id, assistName: row.assist_name, penalty: row.penalty });
+    toast(kind === "but" ? "But ajouté" : "Carton ajouté", "success");
+    renderCalendarAdminTab(main);
+  };
+  el.querySelectorAll(".ev-del").forEach(b => b.onclick = async () => {
+    const id = b.closest("[data-ev]").dataset.ev;
+    if (!(await run(db.deleteEvent(id), "Événement non retiré"))) return;
+    state.events = state.events.filter(e => e.id !== id);
+    renderCalendarAdminTab(main);
+  });
+  const val = el.querySelector(".sh-validate");
+  if (val) val.onclick = async () => {
+    if (!confirm("Valider la feuille ? Le score " + sc.a + " - " + sc.b + " sera reporté sur le match et le public verra les buteurs et les cartons.")) return;
+    const tie = m.tieId ? findTieAnywhere(m.tieId) : null;
+    if (tie) {
+      /* Score reporté sur la manche du tableau, dans le sens de la confrontation. */
+      const leg = (m.leg === 2 && !tie.isSingleMatch) ? tie.leg2 : tie.leg1;
+      const aIsTieA = tie.teamAId === m.teamAId;
+      leg.scoreA = aIsTieA ? sc.a : sc.b; leg.scoreB = aIsTieA ? sc.b : sc.a;
+      advanceWinners();
+      if (!(await run(db.saveBracket(state.competition), "Score du tableau non enregistré"))) return;
+    }
+    const patch = { sheet_validated: true, status: "termine" };
+    if (!tie) { patch.score_a = sc.a; patch.score_b = sc.b; }
+    if (!(await run(db.updateMatch(m.id, patch), "Feuille non validée"))) return;
+    m.sheetValidated = true; m.status = "termine"; if (!tie) { m.scoreA = sc.a; m.scoreB = sc.b; }
+    toast("Feuille validée : score, buteurs, passeurs et cartons sont à jour", "success");
+    renderCalendarAdminTab(main);
+  };
+  const reo = el.querySelector(".sh-reopen");
+  if (reo) reo.onclick = async () => {
+    if (!(await run(db.updateMatch(m.id, { sheet_validated: false }), "Feuille non rouverte"))) return;
+    m.sheetValidated = false;
+    renderCalendarAdminTab(main);
+  };
+}
+
 function renderCalendarTab(main) {
   const now = Date.now() - 3 * 3600 * 1000;  /* un match reste « à venir » 3 h après le coup d'envoi */
   const all = cur().matches.slice().sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
@@ -2365,6 +2642,12 @@ function renderCalendarTab(main) {
     '<div class="section-title"><span class="dot">'+icon("swords",16)+'</span>'+esc(compLabel())+' \u00b7 '+t("calendar")+'</div>' +
     '<div class="panel"><h3>'+t("next_matches")+'</h3>' + (upcoming.length ? matchListHtml(upcoming, false) : '<p class="empty-note">'+t("no_match")+'</p>') + '</div>' +
     (past.length ? '<div class="panel"><h3>'+t("past_matches")+'</h3>' + matchListHtml(past, false) + '</div>' : '');
+  main.querySelectorAll(".cal-row.has-ev").forEach(row => row.onclick = () => {
+    const nx = row.nextElementSibling;
+    if (nx && nx.classList.contains("cal-detail")) { nx.remove(); return; }
+    const m = cur().matches.find(x => x.id === row.dataset.id);
+    row.insertAdjacentHTML("afterend", '<div class="cal-detail">'+matchEventsHtml(m)+'</div>');
+  });
 }
 function renderCalendarAdminTab(main) {
   const ties = [];
@@ -2427,6 +2710,9 @@ function bindCalendarRows(main, planner) {
   main.querySelectorAll(".cal-row").forEach(row => {
     const m = cur().matches.find(x => x.id === row.dataset.id);
     if (!m) return;
+    const sheetBtn = row.querySelector(".cal-sheet");
+    if (sheetBtn) sheetBtn.onclick = () => { state.sheetOpenId = state.sheetOpenId === m.id ? null : m.id; renderCalendarAdminTab(main); };
+    if (state.sheetOpenId === m.id) { row.insertAdjacentHTML("afterend", '<div class="sheet-panel" id="sheet-panel"></div>'); renderSheet(main, m); }
     if (!planner) { const st = row.querySelector(".cal-status"); if (st) st.disabled = true; const dl = row.querySelector(".cal-del"); if (dl) dl.remove(); }
     row.querySelector(".cal-status").onchange = async (e) => {
       const ok = await run(db.updateMatch(m.id, { status: e.target.value }), "Statut non modifié");
@@ -2521,6 +2807,7 @@ function renderCompetitionsAdminTab(main) {
           const d = state.data[k.id] || emptyCatData();
           const nTeams = d.teams.length, nMatches = d.matches.length;
           return '<div class="cp-cat" data-cat="'+esc(k.id)+'"><div class="field-row">'+catFields("kc", k)+'</div>' +
+            '<div class="field-row cp-rule">Suspension : <input type="number" min="1" max="10" class="kc-yl" value="'+(k.yellowLimit || 2)+'"/> jaunes = <input type="number" min="0" max="10" class="kc-yb" value="'+(k.yellowBan == null ? 1 : k.yellowBan)+'"/> match(s), rouge = <input type="number" min="0" max="20" class="kc-rb" value="'+(k.redBan == null ? 1 : k.redBan)+'"/> match(s)</div>' +
             '<div class="field-row" style="margin-bottom:0"><input type="text" class="kc-ed" placeholder="Sous-titre sous « National Sports Association » (vide = nom de la compétition)" value="'+esc(k.editionLabel)+'" style="flex:2 1 300px"/>' +
               '<span class="cp-count">'+nTeams+' équipe(s) · '+nMatches+' match(s)</span>' +
               '<button class="btn btn-subtle btn-sm kc-open">Ouvrir</button>' +
@@ -2603,6 +2890,11 @@ function renderCompetitionsAdminTab(main) {
           name, format, theme: row.querySelector(".kc-theme").value,
           qualifiers: Math.min(8, Math.max(1, Number(row.querySelector(".kc-q").value) || 2)),
           edition_label: row.querySelector(".kc-ed").value.trim(),
+          ...(state.disciplineReady ? {
+            yellow_limit: Math.min(10, Math.max(1, Number(row.querySelector(".kc-yl").value) || 2)),
+            yellow_ban: Math.min(10, Math.max(0, Number(row.querySelector(".kc-yb").value) || 0)),
+            red_ban: Math.min(20, Math.max(0, Number(row.querySelector(".kc-rb").value) || 0)),
+          } : {}),
         }), "Catégorie non enregistrée");
         if (ok) { toast("Catégorie enregistrée", "success"); refreshCompetitions(main); }
       };
@@ -3864,7 +4156,7 @@ async function fillDashboardInbox() {
 const LOG_TABLES = {
   teams: "Équipes", players: "Joueurs", ties: "Tableau et scores", sliders: "Slider", settings: "Réglages",
   staff: "Cadres", comptes: "Comptes", auth: "Connexion", matches: "Calendrier", equipment: "Équipements",
-  equipment_moves: "Sorties et retours", competitions: "Compétitions", competition_categories: "Catégories de compétition", equipment_categories: "Catégories d'équipement", partners: "Partenaires",
+  equipment_moves: "Sorties et retours", competitions: "Compétitions", competition_categories: "Catégories de compétition", match_events: "Feuilles de match", player_unavailability: "Indisponibilités", suspension_adjustments: "Décisions de suspension", equipment_categories: "Catégories d'équipement", partners: "Partenaires",
   partner_details: "Contacts partenaires", partner_contracts: "Contrats", news: "Actualités",
   finance_entries: "Finances", finance_categories: "Catégories financières", contact_messages: "Messages", announcements: "Annonces",
 };
@@ -3973,6 +4265,107 @@ async function renderJournalTab(main, keepRows) {
 
 /* ---------------- FICHE D'ÉQUIPE : BILAN ----------------
    Calculé à partir des scores du tableau : rien à saisir en plus. */
+/* ---------------- DISCIPLINE : feuilles de match, cartons, suspensions ----------------
+   Seules les feuilles VALIDÉES comptent (buteurs, passeurs, cartons, suspensions). */
+const UNAVAIL_REASONS = { blessure: "Blessure", maladie: "Maladie", personnel: "Raison personnelle", autre: "Autre" };
+function canEditSheets() { return can("dir_sport", "chef_sport"); }
+function findPlayerAny(id) {
+  for (const c of COMPS) { const d = state.data[c]; if (!d) continue; for (const tm of d.teams) { const p = tm.players.find(x => x.id === id); if (p) return { player: p, team: tm, cat: c }; } }
+  return null;
+}
+function playerLabel(p) { return p ? ((p.firstName || "") + " " + (p.lastName || "")).trim() : ""; }
+function eventsOf(matchId) { return state.events.filter(e => e.matchId === matchId).sort((a, b) => (a.minute == null ? 999 : a.minute) - (b.minute == null ? 999 : b.minute)); }
+function validatedEvents(catId) {
+  const d = state.data[catId || state.competition];
+  if (!d) return [];
+  const ok = new Map(d.matches.filter(m => m.sheetValidated).map(m => [m.id, m]));
+  return state.events.filter(e => ok.has(e.matchId)).map(e => Object.assign({ match: ok.get(e.matchId) }, e));
+}
+function sheetScore(m) {
+  const ev = eventsOf(m.id).filter(e => e.kind === "but");
+  return { a: ev.filter(e => e.teamId === m.teamAId).length, b: ev.filter(e => e.teamId === m.teamBId).length };
+}
+function matchPlayed(m) { return m.status === "termine" || m.sheetValidated || (m.scoreA != null && m.scoreB != null); }
+function todayStr() { return new Date().toISOString().slice(0, 10); }
+function unavailableNow(catId) {
+  const d = state.data[catId || state.competition];
+  if (!d) return [];
+  const ids = new Set(); d.teams.forEach(tm => tm.players.forEach(p => ids.add(p.id)));
+  const today = todayStr();
+  return state.unavail.filter(u => ids.has(u.playerId) && u.start <= today && (!u.end || u.end >= today));
+}
+/* Suspensions : chaque carton rouge (ou 2 jaunes dans le même match) et chaque
+   palier de jaunes cumulés donne des matchs de suspension ; les ajustements du
+   Directeur s'ajoutent ou se retranchent. Un match est purgé à chaque match joué
+   par l'équipe après la sanction. */
+function computeDiscipline(catId) {
+  catId = catId || state.competition;
+  const d = state.data[catId], cat = catById(catId) || {};
+  const out = { players: new Map(), teams: new Map() };
+  if (!d) return out;
+  const limit = cat.yellowLimit || 2, yBan = cat.yellowBan == null ? 1 : cat.yellowBan, rBan = cat.redBan == null ? 1 : cat.redBan;
+  const teamOf = new Map(); d.teams.forEach(tm => tm.players.forEach(p => teamOf.set(p.id, tm)));
+  const rec = (pid, tm) => {
+    if (!out.players.has(pid)) out.players.set(pid, { playerId: pid, team: tm, yellows: 0, reds: 0, incidents: [], remaining: 0, lastReason: "" });
+    return out.players.get(pid);
+  };
+  const matches = d.matches.filter(m => m.sheetValidated).sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
+  matches.forEach(m => {
+    const byPlayer = new Map();
+    eventsOf(m.id).forEach(e => {
+      if (e.kind === "but") return;
+      const t = d.teams.find(x => x.id === e.teamId);
+      if (t) { const ft = out.teams.get(t.id) || { team: t, yellows: 0, reds: 0 }; ft[e.kind === "jaune" ? "yellows" : "reds"]++; out.teams.set(t.id, ft); }
+      if (!e.playerId) return;
+      const x = byPlayer.get(e.playerId) || { y: 0, r: 0 }; if (e.kind === "jaune") x.y++; else x.r++; byPlayer.set(e.playerId, x);
+    });
+    byPlayer.forEach((x, pid) => {
+      const r = rec(pid, teamOf.get(pid) || null);
+      r.yellows += x.y; r.reds += x.r;
+      if (x.r > 0 || x.y >= 2) { r.incidents.push({ at: m.startsAt, len: rBan, reason: x.r > 0 ? "rouge" : "2jaunes" }); }
+      else if (x.y === 1) { r.accY = (r.accY || 0) + 1; if (r.accY % limit === 0 && yBan > 0) r.incidents.push({ at: m.startsAt, len: yBan, reason: "jaunes" }); }
+    });
+  });
+  state.adjust.forEach(a => {
+    const tm = teamOf.get(a.playerId); if (!tm) return;
+    rec(a.playerId, tm).incidents.push({ at: a.at, len: a.matches, reason: "decision", adjust: a });
+  });
+  out.players.forEach(r => {
+    if (!r.team) return;
+    const played = d.matches.filter(m => matchPlayed(m) && (m.teamAId === r.team.id || m.teamBId === r.team.id)).map(m => new Date(m.startsAt).getTime()).sort((a, b) => a - b);
+    const inc = r.incidents.slice().sort((a, b) => new Date(a.at) - new Date(b.at));
+    let pending = 0, i = 0;
+    played.forEach(t => {
+      while (i < inc.length && new Date(inc[i].at).getTime() < t) { pending = Math.max(0, pending + inc[i].len); if (inc[i].len > 0) r.lastReason = inc[i].reason; i++; }
+      if (pending > 0) pending--;
+    });
+    while (i < inc.length) { pending = Math.max(0, pending + inc[i].len); if (inc[i].len > 0) r.lastReason = inc[i].reason; i++; }
+    r.remaining = pending;
+  });
+  return out;
+}
+function suspendedNow(catId) { return Array.from(computeDiscipline(catId).players.values()).filter(r => r.remaining > 0); }
+function fairPlay(catId) {
+  const d = state.data[catId || state.competition]; if (!d) return [];
+  const disc = computeDiscipline(catId);
+  return d.teams.map(tm => { const f = disc.teams.get(tm.id) || { yellows: 0, reds: 0 }; return { team: tm, yellows: f.yellows, reds: f.reds, pts: f.yellows + 3 * f.reds }; })
+    .filter(r => r.yellows || r.reds || validatedEvents(catId).length)
+    .sort((a, b) => a.pts - b.pts || a.reds - b.reds || a.team.name.localeCompare(b.team.name));
+}
+/* Détail public d'un match : buts et cartons de la feuille validée. */
+function matchEventsHtml(m) {
+  const ev = eventsOf(m.id);
+  if (!ev.length) return "";
+  const line = e => {
+    const ic = e.kind === "but" ? '<span class="ev-ball"></span>' : '<span class="ev-card '+(e.kind === "jaune" ? "y" : "r")+'"></span>';
+    const who = e.playerName || (findPlayerAny(e.playerId) ? playerLabel(findPlayerAny(e.playerId).player) : "?");
+    return '<div class="ev-line"><span class="ev-min">'+(e.minute != null ? e.minute + "'" : "")+'</span>'+ic+'<span>'+esc(who)+
+      (e.kind === "but" && e.penalty ? ' <small>('+t("ev_pen")+')</small>' : '') +
+      (e.kind === "but" && e.assistName ? ' <small>('+t("ev_assist")+' '+esc(e.assistName)+')</small>' : '')+'</span></div>';
+  };
+  return '<div class="ev-cols"><div>'+ev.filter(e => e.teamId === m.teamAId).map(line).join("")+'</div><div>'+ev.filter(e => e.teamId === m.teamBId).map(line).join("")+'</div></div>';
+}
+
 /* Tous les résultats d'une catégorie : manches jouées du tableau, puis matchs
    hors tableau (championnat, groupes, amicaux) dont le score est saisi. */
 function categoryResults(catId) {
@@ -4059,6 +4452,38 @@ function renderStandingsTab(main) {
     (!any && tables.length ? '<p class="desc" style="margin-top:-6px">'+t("st_no_result")+'</p>' : '') +
     '<p class="st-legend">'+t("st_legend")+(q ? ' '+t("st_legend_q").replace("{n}", q) : '')+
       (cat.format === "elimination" ? ' '+t("st_legend_ko") : '')+'</p>';
+  main.querySelectorAll("tr[data-team]").forEach(tr => tr.onclick = () => { state.tab = "teams"; state.selectedTeamId = tr.dataset.team; renderAll(); window.scrollTo(0, 0); });
+}
+
+function renderDisciplineTab(main) {
+  const susp = suspendedNow().sort((a, b) => b.remaining - a.remaining);
+  const un = unavailableNow();
+  const fp = fairPlay();
+  const who = pid => { const f = findPlayerAny(pid); return f ? { name: playerLabel(f.player), team: f.team } : { name: "?", team: null }; };
+  const reasonTxt = r => r === "rouge" ? t("dc_red") : r === "2jaunes" ? t("dc_2y") : r === "jaunes" ? t("dc_yellows") : t("dc_decision");
+  const cat = curCat();
+  main.innerHTML =
+    '<div class="section-title"><span class="dot">'+icon("shield",16)+'</span>'+esc(compLabel())+' · '+t("tab_discipline")+'</div>' +
+    '<div class="dc-grid">' +
+      '<div class="panel"><h3>'+t("dc_suspended")+'</h3>' +
+        (susp.length ? susp.map(r => { const w = who(r.playerId); return '<div class="dc-row">'+
+            (r.reds ? '<span class="ev-card r"></span>' : '<span class="ev-card y"></span><span class="ev-card y"></span>') +
+            '<span class="dc-name"><b>'+esc(w.name)+'</b><small>'+esc(w.team ? w.team.name : "")+' · '+esc(reasonTxt(r.lastReason))+'</small></span>' +
+            '<span class="dc-tag red">'+r.remaining+' '+t(r.remaining > 1 ? "dc_matches" : "dc_match")+'</span></div>'; }).join("")
+          : '<p class="empty-note" style="margin:0">'+t("dc_no_susp")+'</p>') +
+      '</div>' +
+      '<div class="panel"><h3>'+t("dc_unavailable")+'</h3>' +
+        (un.length ? un.map(u => { const w = who(u.playerId); return '<div class="dc-row"><span class="dc-name"><b>'+esc(w.name)+'</b><small>'+esc(w.team ? w.team.name : "")+'</small></span>' +
+            '<span class="dc-tag amber">'+(u.end ? t("dc_back") + ' ' + fmtShortDate(u.end) : t("dc_unavail1"))+'</span></div>'; }).join("")
+          : '<p class="empty-note" style="margin:0">'+t("dc_no_unavail")+'</p>') +
+      '</div>' +
+    '</div>' +
+    '<div class="panel"><h3>'+t("dc_fairplay")+'</h3>' +
+      (fp.length ? '<table class="st-table"><thead><tr><th>#</th><th class="l">'+t("team")+'</th><th><span class="ev-card y"></span></th><th><span class="ev-card r"></span></th><th>'+t("dc_points")+'</th></tr></thead><tbody>' +
+        fp.map((r, i) => '<tr data-team="'+esc(r.team.id)+'"><td class="st-rk">'+(i + 1)+'</td><td class="l"><span class="st-team">'+crestHtml(r.team, 26)+'<span>'+esc(r.team.name)+'</span></span></td><td>'+r.yellows+'</td><td>'+r.reds+'</td><td class="st-pts">'+r.pts+'</td></tr>').join("") +
+        '</tbody></table>' : '<p class="empty-note" style="margin:0">'+t("dc_no_fp")+'</p>') +
+    '</div>' +
+    '<p class="st-legend">'+t("dc_legend").replace("{yl}", cat.yellowLimit || 2).replace("{yb}", cat.yellowBan == null ? 1 : cat.yellowBan).replace("{rb}", cat.redBan == null ? 1 : cat.redBan)+'</p>';
   main.querySelectorAll("tr[data-team]").forEach(tr => tr.onclick = () => { state.tab = "teams"; state.selectedTeamId = tr.dataset.team; renderAll(); window.scrollTo(0, 0); });
 }
 
@@ -4243,10 +4668,10 @@ function teamSummaryHtml(team) {
 const TAB_HELP = {
   "competitions-admin": "Créer les compétitions, leurs catégories et leur format ; archiver les éditions terminées.",
   "bracket":       "Saisir les scores et suivre le tableau final.",
-  "manage-teams":  "Équipes, joueurs, buteurs et passeurs.",
+  "manage-teams":  "Équipes, joueurs, indisponibilités et suspensions.",
   "sliders-admin": "Photos et messages du slider de l'accueil.",
   "settings":      "Logo, adresse, réseaux sociaux, noms d'édition.",
-  "calendar-admin":"Dates, heures et terrains des matchs ; scores des matchs hors tableau.",
+  "calendar-admin":"Dates, terrains et feuilles de match (buts, passes, cartons).",
   "equipment":     "Inventaire, sorties et retours du matériel.",
   "partners-admin":"Partenaires, contacts et contrats.",
   "news-admin":    "Articles du site et réseaux sociaux.",
@@ -4531,6 +4956,7 @@ function renderAll() {
   else if (state.tab === "teams") renderTeamsTab(content);
   else if (state.tab === "calendar") renderCalendarTab(content);
   else if (state.tab === "standings") renderStandingsTab(content);
+  else if (state.tab === "discipline") renderDisciplineTab(content);
   else if (state.tab === "competitions-admin" && canTab("competitions-admin")) renderCompetitionsAdminTab(content);
   else if (state.tab === "calendar-admin" && canTab("calendar-admin")) renderCalendarAdminTab(content);
   else if (state.tab === "equipment" && canTab("equipment")) renderEquipmentTab(content);
@@ -4581,6 +5007,8 @@ function subscribeRealtime() {
     .on("postgres_changes", { event: "*", schema: "public", table: "settings" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "matches" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "competitions" }, scheduleReload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "match_events" }, scheduleReload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "suspension_adjustments" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "competition_categories" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "partners" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "news" }, () => { newsPublic = { items: [], done: false, loaded: false, openId: newsPublic.openId }; scheduleReload(); })
