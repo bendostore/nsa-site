@@ -1469,7 +1469,7 @@ function renderTeamDetail(main, team) {
       row.innerHTML =
         '<div class="player-num">'+p.number+'</div>' +
         '<div style="flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:8px">' +
-        '<div style="min-width:0"><div class="player-name">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div class="player-sub">'+esc(posLabel(p.position))+' \u00b7 '+p.goals+' '+t("goals_lc")+'</div></div>' +
+        '<div style="min-width:0"><div class="player-name">'+esc(p.firstName)+' '+esc(p.lastName)+'</div><div class="player-sub">'+esc(posLabel(p.position))+'</div></div>' +
         (state.isAdmin ? '<span class="icon-btn" id="edit-p-'+p.id+'" style="cursor:pointer;flex-shrink:0">'+icon("edit",14)+'</span>' : '') +
         '</div>';
       grid.appendChild(row);
