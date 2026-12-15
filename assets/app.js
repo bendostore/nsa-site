@@ -22,8 +22,20 @@ const LAST_NAMES = ["Carter","Nguyen","Silva","Brooks","Martinez","Osei","Turner
 const HS_TEAM_NAMES = ["Lincoln Wolves","Jefferson Hawks","Roosevelt Titans","Kennedy Eagles","Madison Lions","Franklin Sharks","Washington Panthers","Adams Falcons","Monroe Vipers","Hamilton Comets","Douglass Storm","Wright Rangers","Carver Bulldogs","Bell Raptors","Parker Knights","Ellison Cobras"];
 const HS_SCHOOLS = HS_TEAM_NAMES.map(n => n.split(" ")[0] + " High School");
 const UNI_TEAM_NAMES = ["Riverbend University","Cascade State","Northfield Institute","Ashworth College","Blackwood University","Sterling State","Ironvale Tech","Thornfield College","Meridian University","Oakhaven State","Vantage Institute","Graystone College","Brightwell University","Corvus State","Fenwick Institute","Aldergate College"];
-const COMPS = ["HIGH_SCHOOL", "UNIVERSITY"];
-const PREFIX = { HIGH_SCHOOL: "hs", UNIVERSITY: "uni" };
+/* Compétitions et catégories : chargées depuis la base (supabase/15_competitions.sql).
+   COMPS = codes des catégories (HIGH_SCHOOL, UNIVERSITY, puis celles créées par les cadres).
+   Les valeurs ci-dessous ne servent que tant que le script n'a pas été lancé. */
+const DEFAULT_COMPETITIONS = [{ id: "kin-premier-cup-2026", name: "Kin Premier Cup", season: "2026", status: "en_cours", imageUrl: "", description: "", featured: true, sortOrder: 10 }];
+const DEFAULT_CATEGORIES = [
+  { id: "HIGH_SCHOOL", competitionId: "kin-premier-cup-2026", name: "High School", format: "elimination", theme: "violet", editionLabel: "", trophyUrl: "", qualifiers: 2, sortOrder: 10 },
+  { id: "UNIVERSITY",  competitionId: "kin-premier-cup-2026", name: "University",  format: "elimination", theme: "bleu",   editionLabel: "", trophyUrl: "", qualifiers: 2, sortOrder: 20 },
+];
+let COMPS = DEFAULT_CATEGORIES.map(c => c.id);
+const COMP_STATUS = { a_venir: ["À venir", "Upcoming"], en_cours: ["En cours", "Ongoing"], terminee: ["Terminée", "Finished"] };
+const CAT_FORMATS = { elimination: "Élimination directe", championnat: "Championnat (tout le monde se rencontre)", groupes: "Groupes, puis élimination directe" };
+const CAT_THEMES = { violet: "Violet et rose", bleu: "Bleu" };
+/* Préfixe des identifiants (équipes, dossiers d'images) : inchangé pour les deux catégories d'origine. */
+function prefixOf(catId) { return ({ HIGH_SCHOOL: "hs", UNIVERSITY: "uni" })[catId] || catId; }
 
 function seededRandom(seed) {
   let s = seed;
@@ -63,6 +75,9 @@ const state = {
   ballIcon: null,
   orgLogo: null,
   editions: { HIGH_SCHOOL: "2026 Championship", UNIVERSITY: "2026 Championship" },
+  competitions: DEFAULT_COMPETITIONS.slice(),   /* éditions (Kin Premier Cup 2026…) */
+  categories: DEFAULT_CATEGORIES.slice(),       /* catégories à l'intérieur (High School…) */
+  compsReady: false,                            /* vrai si les tables des compétitions existent */
   footer: { address: "", social: {} },
   managePlayersTeamId: null,
   partners: [],          /* partenaires affichés sur le site */
@@ -73,8 +88,61 @@ const state = {
   },
 };
 function emptyBracket() { return { round16: [], qf: [], sf: [], final: [] }; }
-function cur() { return state.data[state.competition]; }
-function compLabel() { return state.competition === "HIGH_SCHOOL" ? "High School" : "University"; }
+function emptyCatData() { return { teams: [], bracket: emptyBracket(), sliders: [], trophyLogo: null, matches: [] }; }
+function cur() { return state.data[state.competition] || (state.data[state.competition] = emptyCatData()); }
+function catById(id) { return state.categories.find(c => c.id === id) || null; }
+function compById(id) { return state.competitions.find(c => c.id === id) || null; }
+function curCat() { return catById(state.competition) || state.categories[0] || DEFAULT_CATEGORIES[0]; }
+function curComp() { return compById(curCat().competitionId) || state.competitions[0] || DEFAULT_COMPETITIONS[0]; }
+function catsOf(compId) { return state.categories.filter(c => c.competitionId === compId).sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)); }
+function compName(comp) { return comp ? comp.name + (comp.season ? " " + comp.season : "") : ""; }
+/* Nom court : la catégorie si la compétition en a plusieurs, sinon la compétition. */
+function compLabel(catId) {
+  const c = catId ? catById(catId) : curCat();
+  if (!c) return catId || "";
+  return catsOf(c.competitionId).length > 1 ? c.name : compName(compById(c.competitionId));
+}
+/* Nom complet : « Kin Premier Cup 2026 · High School ». */
+function compFullLabel(catId) {
+  const c = catId ? catById(catId) : curCat();
+  if (!c) return catId || "";
+  const comp = compById(c.competitionId);
+  return catsOf(c.competitionId).length > 1 ? compName(comp) + " \u00b7 " + c.name : compName(comp);
+}
+function catFormat(catId) { const c = catId ? catById(catId) : curCat(); return c ? c.format : "elimination"; }
+function hasBracket(catId) { return catFormat(catId) !== "championnat"; }
+function compStatusLabel(st) { return (COMP_STATUS[st] || [st, st])[LANG === "en" ? 1 : 0]; }
+/* Portées des partenaires, actualités et finances : « ALL » ou une catégorie. */
+function scopeLabel(scope) { return scope === "ALL" || !scope ? "Toutes les compétitions" : compFullLabel(scope); }
+function scopeOptionsHtml(selected) {
+  return '<option value="ALL"'+(selected === "ALL" || !selected ? ' selected' : '')+'>Toutes les compétitions</option>' +
+    state.competitions.slice().sort(compSort).map(comp => {
+      const cats = catsOf(comp.id);
+      if (!cats.length) return "";
+      return '<optgroup label="'+esc(compName(comp))+(comp.status === "terminee" ? ' (archive)' : '')+'">' +
+        cats.map(c => '<option value="'+esc(c.id)+'"'+(c.id === selected ? ' selected' : '')+'>'+esc(cats.length > 1 ? c.name : compName(comp))+'</option>').join("") + '</optgroup>';
+    }).join("");
+}
+/* Ordre d'affichage : en cours, à venir, puis archives (les plus récentes d'abord). */
+function compSort(a, b) {
+  const rank = { en_cours: 0, a_venir: 1, terminee: 2 };
+  return (rank[a.status] - rank[b.status]) || (b.featured - a.featured) || (a.sortOrder - b.sortOrder) || String(b.season).localeCompare(String(a.season));
+}
+function selectCategory(catId) {
+  state.competition = catId;
+  try { localStorage.setItem("nsa_cat", catId); } catch (e) {}
+  state.selectedTeamId = null; state.managePlayersTeamId = null;
+}
+/* Catégorie affichée en arrivant : la dernière choisie, sinon la compétition mise en avant. */
+function pickDefaultCategory() {
+  let saved = null;
+  try { saved = localStorage.getItem("nsa_cat"); } catch (e) {}
+  if (saved && catById(saved)) { state.competition = saved; return; }
+  if (catById(state.competition)) return;
+  const comps = state.competitions.slice().sort(compSort);
+  for (const comp of comps) { const cats = catsOf(comp.id); if (cats.length) { state.competition = cats[0].id; return; } }
+  if (state.categories[0]) state.competition = state.categories[0].id;
+}
 
 /* ---------------- OUTILS ---------------- */
 function esc(str) {
@@ -181,6 +249,18 @@ const I18N = {
   tc_goals: ["Buts", "Goals"], tc_assists: ["Passes", "Assists"], tc_total: ["B + P", "G + A"],
   tc_no_stats: ["Aucun but ni passe décisive enregistré pour le moment.", "No goals or assists recorded yet."],
   tc_starter: ["Titulaire", "Starter"],
+  tab_standings: ["Classement", "Standings"], see_standings: ["Classement complet", "Full standings"],
+  competitions: ["Compétitions", "Competitions"], archives: ["Archives", "Archives"], archive: ["Archive", "Archive"],
+  no_competition: ["Aucune compétition pour le moment.", "No competition yet."],
+  archive_note: ["Cette édition est terminée : vous consultez les archives.", "This edition is over: you are viewing the archives."],
+  group: ["Groupe", "Group"], no_group: ["Sans groupe", "No group"], team: ["Équipe", "Team"],
+  sh_p: ["J", "P"], sh_w: ["V", "W"], sh_d: ["N", "D"], sh_l: ["D", "L"], sh_gf: ["BP", "GF"], sh_ga: ["BC", "GA"], sh_gd: ["Diff", "GD"], sh_pts: ["Pts", "Pts"],
+  st_no_team: ["Aucune équipe inscrite pour le moment.", "No teams registered yet."],
+  st_no_result: ["Le classement se remplira avec les premiers résultats.", "The table will fill up with the first results."],
+  st_legend: ["Victoire 3 pts, nul 1 pt, défaite 0. À égalité : différence de buts, puis buts marqués.", "Win 3 pts, draw 1, loss 0. Tie-break: goal difference, then goals scored."],
+  st_legend_q: ["Les {n} premiers de chaque groupe (en vert) sont qualifiés.", "The top {n} of each group (in green) qualify."],
+  st_legend_ko: ["Compétition à élimination directe : classement général calculé sur tous les matchs joués.", "Knockout competition: overall table based on every match played."],
+  ts_league: ["Championnat", "League"],
   tc_partial: ["Titulaires choisis : {n}/11. Les places restantes sont complétées automatiquement.", "Starters picked: {n}/11. Remaining spots are filled automatically."], tc_formation: ["Formation", "Formation"], ts_pens: ["Tirs au but", "Penalties"],
   ts_no_match: ["Aucun match joué pour le moment.", "No matches played yet."], ts_no_next: ["Pas encore programmé.", "Not scheduled yet."],
   ts_form: ["Forme (5 derniers matchs)", "Form (last 5 matches)"], ts_w1: ["V", "W"], ts_d1: ["N", "D"], ts_l1: ["D", "L"],
@@ -245,10 +325,11 @@ function can() {
 /* Onglets de l'espace cadres et postes qui les voient. */
 const STAFF_TABS = [
   ["dashboard",     "Tableau de bord", () => isStaff()],
-  ["bracket",       "Tableau et scores", () => can("dir_sport", "chef_sport")],
+  ["competitions-admin", "Compétitions", () => can("dir_sport")],
+  ["bracket",       "Tableau et scores", () => can("dir_sport", "chef_sport") && hasBracket()],
   ["manage-teams",  "Équipes et joueurs",    () => can("dir_sport", "chef_sport")],
   ["sliders-admin", "Slider de l'accueil",         () => can("ambassadrice", "coordination")],
-  ["calendar-admin","Calendrier",      () => can("dir_sport")],
+  ["calendar-admin","Calendrier",      () => can("dir_sport", "chef_sport")],
   ["equipment",     "Équipements",     () => can("dir_logistique", "coordination", "chef_sport")],
   ["partners-admin","Partenaires",     () => can("dir_partenariat", "comptable", "coordination")],
   ["news-admin",    "Actualités",      () => can("ambassadrice", "coordination")],
@@ -277,6 +358,7 @@ function applyStaff(profile) {
 const db = {
   /* --- lecture --- */
   async loadAll() {
+    await this.loadCompetitions();
     const [teamsRes, playersRes, tiesRes, slidersRes, settingsRes] = await Promise.all([
       sb.from("teams").select("*").order("sort_order", { ascending: true }),
       sb.from("players").select("*").order("sort_order", { ascending: true }),
@@ -288,7 +370,8 @@ const db = {
       if (r.error) throw r.error;
     }
 
-    COMPS.forEach(c => { state.data[c] = { teams: [], bracket: emptyBracket(), sliders: [], trophyLogo: null, matches: [] }; });
+    state.data = {};
+    COMPS.forEach(c => { state.data[c] = emptyCatData(); });
 
     const byTeam = {};
     teamsRes.data.forEach(r => {
@@ -297,8 +380,9 @@ const db = {
         abbreviation: r.abbreviation || "", logo: r.logo_url || null,
         sortOrder: r.sort_order, competition: r.competition, players: [],
       };
+      team.group = r.group_label || "";
       byTeam[r.id] = team;
-      state.data[r.competition].teams.push(team);
+      if (state.data[r.competition]) state.data[r.competition].teams.push(team);
     });
     playersRes.data.forEach(r => {
       const team = byTeam[r.team_id];
@@ -312,6 +396,7 @@ const db = {
       });
     });
     tiesRes.data.forEach(r => {
+      if (!state.data[r.competition]) return;
       state.data[r.competition].bracket[r.round].push({
         id: r.id, round: r.round, idx: r.idx,
         teamAId: r.team_a_id, teamBId: r.team_b_id,
@@ -327,7 +412,7 @@ const db = {
       Object.keys(b).forEach(k => b[k].sort((a, z) => a.idx - z.idx));
     });
     slidersRes.data.forEach(r => {
-      state.data[r.competition].sliders.push({ id: r.id, url: r.url, caption: r.caption || "" });
+      if (state.data[r.competition]) state.data[r.competition].sliders.push({ id: r.id, url: r.url, caption: r.caption || "" });
     });
 
     /* Partenaires : chargés à part, comme le calendrier. */
@@ -344,6 +429,7 @@ const db = {
       state.data[r.competition].matches.push({
         id: r.id, tieId: r.tie_id, leg: r.leg, teamAId: r.team_a_id, teamBId: r.team_b_id,
         startsAt: r.starts_at, venue: r.venue || "", status: r.status || "prevu", notes: r.notes || "",
+        scoreA: r.score_a == null ? null : r.score_a, scoreB: r.score_b == null ? null : r.score_b,
       });
     });
 
@@ -351,13 +437,53 @@ const db = {
     settingsRes.data.forEach(r => { S[r.key] = r.value || ""; });
     state.orgLogo = S.org_logo || null;
     state.ballIcon = S.ball_icon || null;
-    state.editions.HIGH_SCHOOL = S.edition_HIGH_SCHOOL || "2026 Championship";
-    state.editions.UNIVERSITY = S.edition_UNIVERSITY || "2026 Championship";
+    /* Sous-titre et trophée : fiche de la catégorie, sinon anciens réglages. */
+    COMPS.forEach(c => {
+      const cat = catById(c);
+      state.editions[c] = (cat && cat.editionLabel) || S["edition_" + c] || "";
+      state.data[c].trophyLogo = (cat && cat.trophyUrl) || S["trophy_" + c] || null;
+    });
     state.footer.address = S.footer_address || "";
     SOCIALS.forEach(([k]) => { state.footer.social[k] = S["social_" + k] || ""; });
-    state.data.HIGH_SCHOOL.trophyLogo = S.trophy_HIGH_SCHOOL || null;
-    state.data.UNIVERSITY.trophyLogo = S.trophy_UNIVERSITY || null;
   },
+
+  /* --- compétitions et catégories (archives comprises) --- */
+  async loadCompetitions() {
+    const [compRes, catRes] = await Promise.all([
+      sb.from("competitions").select("*").order("sort_order"),
+      sb.from("competition_categories").select("*").order("sort_order"),
+    ]);
+    if (compRes.error || catRes.error) {
+      /* Script 15 pas encore lancé : on garde Kin Premier Cup 2026 (High School, University). */
+      console.warn("compétitions indisponibles", (compRes.error || catRes.error).message);
+      state.compsReady = false;
+      state.competitions = DEFAULT_COMPETITIONS.slice();
+      state.categories = DEFAULT_CATEGORIES.slice();
+    } else if (!catRes.data.length) {
+      state.compsReady = true;
+      state.competitions = compRes.data.length ? compRes.data.map(r => ({ id: r.id, name: r.name, season: r.season || "", status: r.status || "en_cours", imageUrl: r.image_url || "", description: r.description || "", featured: !!r.featured, sortOrder: r.sort_order || 0 })) : DEFAULT_COMPETITIONS.slice();
+      state.categories = DEFAULT_CATEGORIES.slice();
+    } else {
+      state.compsReady = true;
+      state.competitions = compRes.data.map(r => ({
+        id: r.id, name: r.name, season: r.season || "", status: r.status || "en_cours",
+        imageUrl: r.image_url || "", description: r.description || "", featured: !!r.featured, sortOrder: r.sort_order || 0,
+      }));
+      state.categories = catRes.data.map(r => ({
+        id: r.id, competitionId: r.competition_id, name: r.name, format: r.format || "elimination",
+        theme: r.theme || "violet", editionLabel: r.edition_label || "", trophyUrl: r.trophy_url || "",
+        qualifiers: r.qualifiers || 2, sortOrder: r.sort_order || 0,
+      }));
+    }
+    COMPS = state.categories.map(c => c.id);
+    pickDefaultCategory();
+  },
+  insertCompetition(row) { return sb.from("competitions").insert(row); },
+  updateCompetition(id, patch) { return sb.from("competitions").update(patch).eq("id", id); },
+  deleteCompetition(id) { return sb.from("competitions").delete().eq("id", id); },
+  insertCategory2(row) { return sb.from("competition_categories").insert(row); },
+  updateCategory2(id, patch) { return sb.from("competition_categories").update(patch).eq("id", id); },
+  deleteCategory2(id) { return sb.from("competition_categories").delete().eq("id", id); },
 
   /* --- équipes --- */
   insertTeam(team, competition) {
@@ -791,23 +917,80 @@ function restoreFocus(f) {
   }
 }
 
+/* ---------------- SÉLECTEUR DE COMPÉTITION ----------------
+   Bouton de la compétition (ouvre la liste avec les images), puis les
+   catégories de la compétition, seulement s'il y en a plusieurs. */
+let compMenuOpen = false;
+function compImageHtml(comp, size) {
+  return comp && comp.imageUrl
+    ? '<img src="'+esc(comp.imageUrl)+'" alt="" style="width:'+size+'px;height:'+size+'px"/>'
+    : '<span class="comp-img-ph" style="width:'+size+'px;height:'+size+'px">'+icon("trophy", Math.round(size * 0.5))+'</span>';
+}
+function afterCategoryChange() {
+  if (!canTab(state.tab)) state.tab = isStaff() ? "dashboard" : "home";
+  renderAll();
+}
+function renderSwitcher() {
+  const el = document.getElementById("switcher");
+  const comp = curComp(), cats = catsOf(comp.id);
+  el.innerHTML =
+    '<button type="button" class="comp-pick" id="comp-pick" aria-haspopup="true" aria-expanded="'+compMenuOpen+'">' +
+      compImageHtml(comp, 24) + '<span class="comp-pick-name">'+esc(compName(comp))+'</span>' +
+      (comp.status === "terminee" ? '<span class="comp-arch">'+t("archive")+'</span>' : '') +
+      '<span class="comp-caret">\u25BE</span></button>' +
+    (cats.length > 1 ? cats.map(c => '<button type="button" class="cat-btn'+(c.id === state.competition ? ' active' : '')+'" data-cat="'+esc(c.id)+'">'+esc(c.name)+'</button>').join("") : '');
+  el.querySelectorAll(".cat-btn").forEach(b => b.onclick = () => { selectCategory(b.dataset.cat); afterCategoryChange(); });
+  document.getElementById("comp-pick").onclick = (e) => { e.stopPropagation(); compMenuOpen = !compMenuOpen; renderCompMenu(); };
+  renderCompMenu();
+}
+function renderCompMenu() {
+  let menu = document.getElementById("comp-menu");
+  if (!compMenuOpen) { if (menu) menu.remove(); document.removeEventListener("click", closeCompMenuOutside); return; }
+  if (!menu) {
+    menu = document.createElement("div");
+    menu.id = "comp-menu"; menu.className = "comp-menu";
+    document.getElementById("switcher").appendChild(menu);
+  }
+  const list = state.competitions.filter(c => catsOf(c.id).length).sort(compSort);
+  const live = list.filter(c => c.status !== "terminee"), arch = list.filter(c => c.status === "terminee");
+  const card = comp => {
+    const cats = catsOf(comp.id);
+    return '<button type="button" class="comp-card'+(comp.id === curComp().id ? ' active' : '')+'" data-comp="'+esc(comp.id)+'">' +
+      '<span class="comp-card-img">'+compImageHtml(comp, 56)+'</span>' +
+      '<span class="comp-card-txt"><b>'+esc(compName(comp))+'</b>' +
+        '<small><span class="comp-st '+comp.status+'">'+esc(compStatusLabel(comp.status))+'</span>' +
+        (cats.length > 1 ? ' \u00b7 '+cats.map(c => esc(c.name)).join(", ") : '')+'</small></span></button>';
+  };
+  menu.innerHTML =
+    '<div class="comp-menu-title">'+t("competitions")+'</div>' + live.map(card).join("") +
+    (arch.length ? '<div class="comp-menu-title">'+t("archives")+'</div>' + arch.map(card).join("") : '') +
+    (!list.length ? '<p class="empty-note">'+t("no_competition")+'</p>' : '');
+  menu.querySelectorAll("[data-comp]").forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    const cats = catsOf(b.dataset.comp);
+    const keep = cats.find(c => c.id === state.competition);
+    selectCategory((keep || cats[0]).id);
+    compMenuOpen = false;
+    state.tab = isStaff() && state.tab !== "home" && canTab(state.tab) ? state.tab : "home";
+    afterCategoryChange();
+    window.scrollTo(0, 0);
+  });
+  document.removeEventListener("click", closeCompMenuOutside);
+  setTimeout(() => document.addEventListener("click", closeCompMenuOutside), 0);
+}
+function closeCompMenuOutside(e) {
+  const menu = document.getElementById("comp-menu");
+  if (menu && !menu.contains(e.target)) { compMenuOpen = false; renderCompMenu(); const b = document.getElementById("comp-pick"); if (b) b.setAttribute("aria-expanded", "false"); }
+}
+
 /* ---------------- RENDU : EN-TÊTE ---------------- */
 function renderHeader() {
-  document.body.className = state.competition === "HIGH_SCHOOL" ? "hs" : "uni";
-
-  const switcherEl = document.getElementById("switcher");
-  switcherEl.innerHTML = "";
-  [["HIGH_SCHOOL","High School"],["UNIVERSITY","University"]].forEach(([key,label]) => {
-    const b = document.createElement("button");
-    b.textContent = label;
-    b.className = state.competition === key ? "active" : "";
-    b.onclick = () => { state.competition = key; state.selectedTeamId = null; state.managePlayersTeamId = null; if (!canTab(state.tab)) state.tab = isStaff() ? "dashboard" : "home"; renderAll(); };
-    switcherEl.appendChild(b);
-  });
+  document.body.className = curCat().theme === "bleu" ? "uni" : "hs";
+  renderSwitcher();
 
   const tabsEl = document.getElementById("tabs");
   tabsEl.innerHTML = "";
-  const pub = ["home","news","calendar","teams","scorers","assists","partners","contact"].map(k => [k, t("tab_" + k)]);
+  const pub = ["home","news","calendar","standings","teams","scorers","assists","partners","contact"].map(k => [k, t("tab_" + k)]);
   const adm = STAFF_TABS.filter(t => t[2]()).map(t => [t[0], t[1]]);
   const list = isStaff() ? adm.concat(pub) : pub;
   list.forEach(([key,label]) => {
@@ -886,7 +1069,7 @@ function renderBrandHeader() {
     (can("coordination") ? '<input type="file" id="org-logo-input" accept="image/*" style="display:none"/>' : '') +
     '</div>' +
     '<h1 class="brand-title">National Sports Association</h1>' +
-    '<div class="brand-edition">'+esc(state.editions[state.competition])+'</div>';
+    '<div class="brand-edition">'+esc(state.editions[state.competition] || compFullLabel())+'</div>';
   if (can("coordination")) {
     const upload = document.getElementById("org-logo-upload");
     const input = document.getElementById("org-logo-input");
@@ -935,7 +1118,7 @@ function renderHero(container) {
   if (slides.length === 0) {
     container.innerHTML =
       '<div class="hero"><div class="hero-empty">' +
-      '<span class="eyebrow">' + (LANG === "en" ? esc(compLabel().toUpperCase()) + ' ' + t("competition") : t("competition") + ' ' + esc(compLabel().toUpperCase())) + '</span>' +
+      '<span class="eyebrow">' + esc(compFullLabel().toUpperCase()) + '</span>' +
       '<h1>National Sports Association</h1>' +
       '<p>'+t("hero_empty")+'</p>' +
       '</div></div>';
@@ -1115,11 +1298,7 @@ function renderHome(main) {
   const comp = cur();
   /* Chiffres de la compétition affichée. */
   let played = 0, goals = 0;
-  ["round16","qf","sf","final"].forEach(r => comp.bracket[r].forEach(t => {
-    [t.leg1, t.isSingleMatch ? null : t.leg2].forEach(leg => {
-      if (leg && legComplete(leg)) { played++; goals += Number(leg.scoreA) + Number(leg.scoreB); }
-    });
-  }));
+  categoryResults().forEach(r => { played++; goals += r.sa + r.sb; });
   const now = Date.now() - 3 * 3600 * 1000;
   const matches = comp.matches.slice().sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
   const upcoming = matches.filter(m => new Date(m.startsAt).getTime() >= now && m.status !== "termine" && m.status !== "annule");
@@ -1144,6 +1323,7 @@ function renderHome(main) {
   main.innerHTML =
     '<div class="home">' +
     '<div id="hero-container"></div>' +
+    compIntroHtml() +
 
     '<div class="hm-stats">' +
       '<div class="hm-stat"><b>'+comp.teams.length+'</b><span>'+t("st_teams")+'</span></div>' +
@@ -1164,9 +1344,11 @@ function renderHome(main) {
         }).join("") : '<p class="empty-note">'+t("no_calendar")+'</p>') + '</div></section>' +
     '</div>' +
 
+    homeStandingsHtml() +
+
     '<section><div class="hm-head"><h2>'+t("news")+'</h2><button class="hm-link" data-go="news">'+t("all_news")+'</button></div><div id="hm-news" class="news-grid hm-news"></div></section>' +
 
-    '<div id="visual-bracket-container"></div>' +
+    (hasBracket() ? '<div id="visual-bracket-container"></div>' : '') +
 
     (partners.length ? '<section><div class="hm-head"><h2>'+t("our_partners")+'</h2><button class="hm-link" data-go="partners">'+t("see_all_partners")+'</button></div>' +
       '<div class="hm-partners">' + partners.slice(0, 12).map(p => {
@@ -1179,9 +1361,34 @@ function renderHome(main) {
     '</div>';
 
   renderHero(document.getElementById("hero-container"));
-  renderVisualBracket(document.getElementById("visual-bracket-container"));
+  if (hasBracket()) renderVisualBracket(document.getElementById("visual-bracket-container"));
   main.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { state.tab = b.dataset.go; state.selectedTeamId = null; renderAll(); window.scrollTo(0, 0); });
   fillHomeNews();
+}
+
+/* Présentation de la compétition (image, saison, statut, description), si elle est renseignée. */
+function compIntroHtml() {
+  const comp = curComp(), cats = catsOf(comp.id);
+  if (!comp.imageUrl && !comp.description && comp.status !== "terminee") return "";
+  return '<div class="comp-intro">' +
+    (comp.imageUrl ? '<img class="comp-intro-img" src="'+esc(comp.imageUrl)+'" alt=""/>' : '') +
+    '<div class="comp-intro-txt"><span class="comp-st '+comp.status+'">'+esc(compStatusLabel(comp.status))+'</span>' +
+      '<h2>'+esc(compName(comp))+'</h2>' +
+      (cats.length > 1 ? '<p class="comp-intro-cats">'+cats.map(c => esc(c.name)).join(" \u00b7 ")+'</p>' : '') +
+      (comp.description ? '<p>'+esc(comp.description)+'</p>' : '') +
+      (comp.status === "terminee" ? '<p class="comp-intro-arch">'+t("archive_note")+'</p>' : '') +
+    '</div></div>';
+}
+/* Encart « Top 5 » du classement sur l'accueil. */
+function homeStandingsHtml() {
+  const tables = computeStandings();
+  if (!tables.some(tbl => tbl.rows.some(r => r.p))) return "";
+  const many = tables.length > 1;
+  return '<section><div class="hm-head"><h2>'+t("tab_standings")+'</h2><button class="hm-link" data-go="standings">'+t("see_standings")+'</button></div>' +
+    '<div class="hm-standings'+(many ? ' many' : '')+'">' + tables.slice(0, 4).map(tbl =>
+      '<div class="hm-card">'+(many ? '<h4 class="hm-st-group">'+(tbl.group ? t("group")+' '+esc(tbl.group) : t("no_group"))+'</h4>' : '') +
+        tbl.rows.slice(0, many ? 4 : 5).map(r => '<div class="hm-st-row"><span class="hm-st-rk">'+r.rank+'</span>'+crestHtml(r.team, 24)+'<span class="hm-st-name">'+esc(r.team.name)+'</span><span class="hm-st-p">'+r.p+' '+t("sh_p")+'</span><b>'+r.pts+'</b></div>').join("") +
+      '</div>').join("") + '</div></section>';
 }
 
 /* Les 3 dernières actualités, chargées après l'affichage de l'accueil. */
@@ -1774,7 +1981,9 @@ function renderVisualBracket(container) {
         if (!file) return;
         const url = await uploadImageOrNull(file, "trophies");
         if (!url) return;
-        const ok = await run(db.setSetting("trophy_" + state.competition, url), "Trophée non enregistré");
+        const ok = state.compsReady
+          ? await run(db.updateCategory2(state.competition, { trophy_url: url }), "Trophée non enregistré")
+          : await run(db.setSetting("trophy_" + state.competition, url), "Trophée non enregistré");
         if (!ok) return;
         cur().trophyLogo = url;
         renderVisualBracket(container);
@@ -1822,8 +2031,17 @@ function renderManageTeamsTab(main) {
   if (list) cur().teams.forEach(t => {
     const row = document.createElement("div");
     row.className = "manage-row";
-    row.innerHTML = '<div class="left">'+crestHtml(t,28)+'<span>'+esc(t.name)+(t.abbreviation ? ' <span style="color:var(--textDim);font-weight:600">('+esc(t.abbreviation)+')</span>' : '')+'</span></div><button class="icon-btn danger" data-id="'+t.id+'">'+icon("trash",15)+'</button>';
-    row.querySelector("button").onclick = async () => {
+    const groupSel = catFormat() === "groupes"
+      ? '<select class="mt-group" title="Groupe"><option value="">Groupe ?</option>'+"ABCDEFGH".split("").map(g => '<option value="'+g+'"'+(t.group === g ? ' selected' : '')+'>Groupe '+g+'</option>').join("")+'</select>'
+      : '';
+    row.innerHTML = '<div class="left">'+crestHtml(t,28)+'<span>'+esc(t.name)+(t.abbreviation ? ' <span style="color:var(--textDim);font-weight:600">('+esc(t.abbreviation)+')</span>' : '')+'</span></div>' +
+      '<div class="mt-actions">'+groupSel+'<button class="icon-btn danger mt-del" data-id="'+t.id+'">'+icon("trash",15)+'</button></div>';
+    const gs = row.querySelector(".mt-group");
+    if (gs) gs.onchange = async () => {
+      const ok = await run(db.updateTeam(t.id, { group_label: gs.value }), "Groupe non enregistré");
+      if (ok) { t.group = gs.value; toast(t.name + (gs.value ? " : groupe " + gs.value : " : sans groupe"), "success"); }
+    };
+    row.querySelector(".mt-del").onclick = async () => {
       if (!confirm("Supprimer " + t.name + " et tous ses joueurs ?")) return;
       const ok = await run(db.deleteTeam(t.id), "Équipe non supprimée");
       if (!ok) return;
@@ -1841,7 +2059,7 @@ function renderManageTeamsTab(main) {
     const inst = document.getElementById("new-team-inst").value.trim();
     const abbr = document.getElementById("new-team-abbr").value.trim().toUpperCase();
     if (!name) return;
-    const id = PREFIX[state.competition] + "-t" + Date.now();
+    const id = prefixOf(state.competition) + "-t" + Date.now();
     const team = {
       id, name, institution: inst || name,
       abbreviation: abbr || name.slice(0,5).toUpperCase(),
@@ -1895,9 +2113,9 @@ function renderManageTeamsTab(main) {
 /* Crée les 16 équipes du prototype pour la compétition courante. */
 async function seedDemoTeams() {
   const comp = state.competition;
-  const names = comp === "HIGH_SCHOOL" ? HS_TEAM_NAMES : UNI_TEAM_NAMES;
-  const schools = comp === "HIGH_SCHOOL" ? HS_SCHOOLS : null;
-  const prefix = PREFIX[comp];
+  const names = comp === "UNIVERSITY" ? UNI_TEAM_NAMES : HS_TEAM_NAMES;
+  const schools = comp === "UNIVERSITY" ? null : HS_SCHOOLS;
+  const prefix = prefixOf(comp);
   const teams = names.map((name, i) => {
     const id = prefix + "-t" + (i+1);
     return {
@@ -1969,7 +2187,7 @@ function renderSlidersTab(main) {
       const caption = document.getElementById("slide-caption").value;
       let fileToUpload = file;
       try { fileToUpload = await cropImageTo16x9(file); } catch (err) { console.error("crop", err); }
-      const url = await uploadImageOrNull(fileToUpload, "sliders/" + PREFIX[state.competition]);
+      const url = await uploadImageOrNull(fileToUpload, "sliders/" + prefixOf(state.competition));
       if (!url) return;
       const slide = { id: "slide-"+Date.now(), url, caption };
       const ok = await run(db.insertSlider(slide, state.competition, cur().sliders.length), "Image non enregistrée");
@@ -2027,11 +2245,8 @@ function renderSettingsTab(main) {
     '</div>' +
 
     '<div class="panel">' +
-    '<h3>Nom de l\u2019édition</h3>' +
-    '<p class="desc">Affiché sous le titre NSA, différent pour chaque compétition (ex. « Kin Premier Cup 2026 »).</p>' +
-    '<div style="margin-bottom:12px"><label style="font-size:12px;color:var(--textDim);display:block;margin-bottom:6px">Édition High School</label><input type="text" id="edition-hs" value="'+esc(state.editions.HIGH_SCHOOL)+'" style="width:100%"/></div>' +
-    '<div style="margin-bottom:14px"><label style="font-size:12px;color:var(--textDim);display:block;margin-bottom:6px">Édition University</label><input type="text" id="edition-uni" value="'+esc(state.editions.UNIVERSITY)+'" style="width:100%"/></div>' +
-    '<button class="btn btn-primary btn-sm" id="save-editions">'+icon("check",14)+' Enregistrer</button>' +
+    '<h3>Compétitions et éditions</h3>' +
+    '<p class="desc" style="margin:0">Le nom des compétitions, leurs catégories, leur image et le sous-titre affiché sous « National Sports Association » se gèrent dans l\u2019onglet <b>Compétitions</b> (Directeur des opérations sportives).</p>' +
     '</div>' +
 
     '<div class="panel">' +
@@ -2076,17 +2291,6 @@ function renderSettingsTab(main) {
     state.ballIcon = url;
     renderAll();
   };
-  document.getElementById("save-editions").onclick = async () => {
-    const hs = document.getElementById("edition-hs").value;
-    const uni = document.getElementById("edition-uni").value;
-    const ok1 = await run(db.setSetting("edition_HIGH_SCHOOL", hs), "Édition non enregistrée");
-    const ok2 = await run(db.setSetting("edition_UNIVERSITY", uni), "Édition non enregistrée");
-    if (!ok1 || !ok2) return;
-    state.editions.HIGH_SCHOOL = hs;
-    state.editions.UNIVERSITY = uni;
-    toast("Noms d'édition enregistrés", "success");
-    renderAll();
-  };
   document.getElementById("save-address").onclick = async () => {
     const address = document.getElementById("settings-address").value;
     const ok = await run(db.setSetting("footer_address", address), "Adresse non enregistrée");
@@ -2121,7 +2325,7 @@ function matchTeams(m) {
   };
 }
 function matchScore(m, tie) {
-  if (!tie) return null;
+  if (!tie) return m.scoreA != null && m.scoreB != null ? m.scoreA + " - " + m.scoreB : null;
   const leg = m.leg === 2 ? tie.leg2 : tie.leg1;
   return legComplete(leg) ? leg.scoreA + " - " + leg.scoreB : null;
 }
@@ -2134,7 +2338,8 @@ function fmtTime(iso) {
 function matchRowHtml(m, admin) {
   const mt = matchTeams(m);
   const score = matchScore(m, mt.tie);
-  const stage = mt.tie ? roundLabel(mt.tie.round) + (m.leg ? (m.leg === 1 ? " · " + t("leg1") : " · " + t("leg2")) : "") : "";
+  const stage = mt.tie ? roundLabel(mt.tie.round) + (m.leg ? (m.leg === 1 ? " · " + t("leg1") : " · " + t("leg2")) : "")
+    : (catFormat() === "groupes" && mt.a && mt.b && mt.a.group && mt.a.group === mt.b.group ? t("group") + " " + mt.a.group : "");
   return '<div class="cal-row'+(m.status === "annule" ? " cancelled" : "")+'" data-id="'+m.id+'">' +
     '<div class="cal-time"><b>'+fmtTime(m.startsAt)+'</b>'+(m.venue ? '<span>'+esc(m.venue)+'</span>' : '')+'</div>' +
     '<div class="cal-teams">' +
@@ -2143,7 +2348,9 @@ function matchRowHtml(m, admin) {
       '<div class="cal-team right"><span>'+esc(mt.b ? mt.b.name : t("tbd"))+'</span>'+crestHtml(mt.b || "?", 30)+'</div>' +
     '</div>' +
     (admin
-      ? '<div class="cal-admin"><select class="cal-status">'+Object.keys(MATCH_STATUS).map(k => '<option value="'+k+'"'+(k === m.status ? ' selected' : '')+'>'+MATCH_STATUS[k]+'</option>').join("")+'</select>' +
+      ? '<div class="cal-admin">' +
+        (!mt.tie ? '<span class="cal-score-edit" title="Score (match hors tableau)"><input type="number" min="0" class="cal-sa" value="'+(m.scoreA == null ? '' : m.scoreA)+'" placeholder="-"/><span>-</span><input type="number" min="0" class="cal-sb" value="'+(m.scoreB == null ? '' : m.scoreB)+'" placeholder="-"/><button class="btn btn-subtle btn-sm cal-score-save">Score</button></span>' : '') +
+        '<select class="cal-status">'+Object.keys(MATCH_STATUS).map(k => '<option value="'+k+'"'+(k === m.status ? ' selected' : '')+'>'+MATCH_STATUS[k]+'</option>').join("")+'</select>' +
         '<button class="icon-btn danger cal-del" title="Supprimer">'+icon("trash",15)+'</button></div>'
       : (m.status !== "prevu" ? '<span class="cal-badge '+m.status+'">'+t("s_" + m.status)+'</span>' : '')) +
     (m.notes ? '<div class="cal-notes">'+esc(m.notes)+'</div>' : '') +
@@ -2174,10 +2381,12 @@ function renderCalendarAdminTab(main) {
   ["round16","qf","sf","final"].forEach(r => cur().bracket[r].forEach(t => ties.push(t)));
   const teamOpts = '<option value="">Équipe</option>' + cur().teams.map(t => '<option value="'+t.id+'">'+esc(t.name)+'</option>').join("");
   const list = cur().matches.slice().sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
+  const planner = can("dir_sport");   /* la Chef saisit seulement les scores */
   main.innerHTML =
     '<div class="section-title"><span class="dot">'+icon("swords",16)+'</span>Calendrier '+esc(compLabel())+'</div>' +
-    '<div class="panel"><h3>Programmer un match</h3>' +
-    '<p class="desc">Choisissez une confrontation du tableau : ses équipes et son score s’affichent tout seuls. Ou choisissez deux équipes pour un match hors tableau.</p>' +
+    (!planner ? '<div class="eq-note-info">'+icon("shield",15)+'<span>Vous saisissez les <b>scores</b> des matchs hors tableau. La programmation (dates, équipes, terrains) est gérée par le Directeur des opérations sportives.</span></div>' : '') +
+    (planner ? '<div class="panel"><h3>Programmer un match</h3>' +
+    '<p class="desc">'+(hasBracket() ? 'Choisissez une confrontation du tableau : ses équipes et son score s’affichent tout seuls. Ou choisissez deux équipes pour un match hors tableau' + (catFormat() === "groupes" ? ' (match de groupe)' : '') + ' : son score se saisit ensuite dans la liste et compte pour le classement.' : 'Choisissez les deux équipes. Le score se saisit ensuite dans la liste des matchs et met le classement à jour.')+'</p>' +
     '<div class="field-row"><select id="cm-tie" style="flex:2 1 320px"><option value="">Hors tableau (choisir les équipes)</option>' +
       ties.map(t => '<option value="'+t.id+'">'+esc(tieLabel(t))+'</option>').join("") + '</select>' +
       '<select id="cm-leg" style="flex:0 0 130px"><option value="1">Aller</option><option value="2">Retour</option></select></div>' +
@@ -2186,9 +2395,13 @@ function renderCalendarAdminTab(main) {
       '<input type="text" id="cm-venue" placeholder="Terrain / lieu"/></div>' +
     '<div class="field-row"><input type="text" id="cm-notes" placeholder="Note (facultatif)"/>' +
       '<button class="btn btn-primary" id="cm-add">'+icon("plus",15)+' Ajouter au calendrier</button></div>' +
-    '</div>' +
+    '</div>' : '') +
     '<div class="panel"><h3>Matchs programmés ('+list.length+')</h3>' + (list.length ? matchListHtml(list, true) : '<p class="empty-note">Aucun match programmé.</p>') + '</div>';
 
+  if (planner) bindCalendarPlanner(main, ties);
+  bindCalendarRows(main, planner);
+}
+function bindCalendarPlanner(main, ties) {
   const tieSel = document.getElementById("cm-tie"), legSel = document.getElementById("cm-leg"), teamsRow = document.getElementById("cm-teams");
   const syncForm = () => {
     const tie = findTieAnywhere(tieSel.value);
@@ -2219,21 +2432,210 @@ function renderCalendarAdminTab(main) {
     toast("Match ajouté au calendrier", "success");
     renderCalendarAdminTab(main);
   };
-
+}
+function bindCalendarRows(main, planner) {
   main.querySelectorAll(".cal-row").forEach(row => {
     const m = cur().matches.find(x => x.id === row.dataset.id);
     if (!m) return;
+    if (!planner) { const st = row.querySelector(".cal-status"); if (st) st.disabled = true; const dl = row.querySelector(".cal-del"); if (dl) dl.remove(); }
     row.querySelector(".cal-status").onchange = async (e) => {
       const ok = await run(db.updateMatch(m.id, { status: e.target.value }), "Statut non modifié");
       if (ok) m.status = e.target.value;
       renderCalendarAdminTab(main);
     };
-    row.querySelector(".cal-del").onclick = async () => {
+    const saveScore = row.querySelector(".cal-score-save");
+    if (saveScore) saveScore.onclick = async () => {
+      const va = row.querySelector(".cal-sa").value, vb = row.querySelector(".cal-sb").value;
+      if ((va === "") !== (vb === "")) { toast("Indiquez les deux scores, ou aucun", "error"); return; }
+      const patch = { score_a: va === "" ? null : Math.max(0, Number(va)), score_b: vb === "" ? null : Math.max(0, Number(vb)) };
+      if (va !== "") patch.status = "termine";
+      const ok = await run(db.updateMatch(m.id, patch), "Score non enregistré");
+      if (!ok) return;
+      m.scoreA = patch.score_a; m.scoreB = patch.score_b; if (patch.status) m.status = patch.status;
+      toast(va === "" ? "Score retiré" : "Score enregistré : le classement est à jour", "success");
+      renderCalendarAdminTab(main);
+    };
+    const delBtn = row.querySelector(".cal-del");
+    if (delBtn) delBtn.onclick = async () => {
       if (!confirm("Retirer ce match du calendrier ?")) return;
       const ok = await run(db.deleteMatch(m.id), "Match non supprimé");
       if (!ok) return;
       cur().matches = cur().matches.filter(x => x.id !== m.id);
       renderCalendarAdminTab(main);
+    };
+  });
+}
+
+/* ---------------- COMPÉTITIONS (Directeur des opérations sportives) ----------------
+   Une compétition = une édition (nom + saison), avec une ou plusieurs catégories.
+   Une édition « terminée » passe dans les archives : elle reste consultable. */
+async function refreshCompetitions(main) {
+  await reloadFromDb();
+  renderAll();
+}
+function compFormHtml(prefix, c) {
+  c = c || { name: "", season: String(new Date().getFullYear()), status: "en_cours", description: "" };
+  return '<div class="field-row"><input type="text" class="'+prefix+'-name" placeholder="Nom (ex. Kin Premier Cup)" value="'+esc(c.name)+'" style="flex:2 1 240px"/>' +
+      '<input type="text" class="'+prefix+'-season" placeholder="Saison (ex. 2027)" value="'+esc(c.season)+'" style="flex:0 0 140px"/>' +
+      '<select class="'+prefix+'-status" style="flex:0 0 160px">'+Object.keys(COMP_STATUS).map(k => '<option value="'+k+'"'+(k === c.status ? ' selected' : '')+'>'+COMP_STATUS[k][0]+'</option>').join("")+'</select></div>' +
+    '<textarea class="'+prefix+'-desc" rows="2" placeholder="Présentation affichée sur l’accueil (facultatif)">'+esc(c.description)+'</textarea>';
+}
+function catFields(prefix, c) {
+  c = c || { name: "", format: "elimination", theme: "violet", qualifiers: 2, editionLabel: "" };
+  return '<input type="text" class="'+prefix+'-name" placeholder="Catégorie (ex. High School)" value="'+esc(c.name)+'" style="flex:2 1 180px"/>' +
+    '<select class="'+prefix+'-format" style="flex:1 1 230px">'+Object.keys(CAT_FORMATS).map(k => '<option value="'+k+'"'+(k === c.format ? ' selected' : '')+'>'+CAT_FORMATS[k]+'</option>').join("")+'</select>' +
+    '<select class="'+prefix+'-theme" style="flex:0 0 140px" title="Couleurs du site">'+Object.keys(CAT_THEMES).map(k => '<option value="'+k+'"'+(k === c.theme ? ' selected' : '')+'>'+CAT_THEMES[k]+'</option>').join("")+'</select>' +
+    '<label class="cp-q" title="Qualifiés par groupe"'+(c.format === "groupes" ? '' : ' style="display:none"')+'>Qualifiés <input type="number" min="1" max="8" class="'+prefix+'-q" value="'+(c.qualifiers || 2)+'"/></label>';
+}
+function bindFormatToggle(scope, prefix) {
+  const f = scope.querySelector("."+prefix+"-format"), q = scope.querySelector(".cp-q");
+  if (f && q) f.onchange = () => { q.style.display = f.value === "groupes" ? "" : "none"; };
+}
+function uniqueId(base, exists) {
+  let id = slugify(base) || ("c-" + Date.now().toString(36)), n = 2;
+  while (exists(id)) id = slugify(base) + "-" + (n++);
+  return id;
+}
+
+function renderCompetitionsAdminTab(main) {
+  main.innerHTML = '<div class="section-title"><span class="dot">'+icon("trophy",16)+'</span>Compétitions</div>';
+  if (!state.compsReady) {
+    main.innerHTML += '<div class="panel"><p class="empty-note" style="margin:0">Lancez d’abord le script <b>supabase/15_competitions.sql</b> dans Supabase (SQL Editor). En attendant, le site affiche Kin Premier Cup 2026 avec High School et University.</p></div>';
+    return;
+  }
+  const comps = state.competitions.slice().sort(compSort);
+  main.innerHTML +=
+    '<p class="desc" style="color:var(--textDim);font-size:13.5px;margin:-8px 0 18px">Chaque saison est une nouvelle compétition. Quand une édition est terminée, passez-la en « Terminée » : elle reste consultable dans les <b>Archives</b> du site.</p>' +
+    '<details class="panel cp-new"'+(comps.length ? '' : ' open')+'><summary><h3 style="display:inline">'+icon("plus",15)+' Nouvelle compétition</h3></summary>' +
+      '<div style="margin-top:14px">' + compFormHtml("nc") +
+      '<p class="desc" style="margin:12px 0 8px">Première catégorie. S’il n’y en a qu’une, son nom n’apparaît pas sur le site ; vous pourrez en ajouter d’autres ensuite.</p>' +
+      '<div class="field-row">'+catFields("ncc")+'</div>' +
+      '<div class="field-row" style="margin-bottom:0"><label class="btn btn-subtle eq-photo-pick">'+icon("image",15)+' <span id="nc-img-name">Image de la compétition</span><input type="file" id="nc-img" accept="image/*" hidden/></label>' +
+        '<button class="btn btn-primary" id="nc-add">'+icon("plus",15)+' Créer la compétition</button></div></div>' +
+    '</details>' +
+    comps.map(c => {
+      const cats = catsOf(c.id);
+      return '<div class="panel cp-card" data-comp="'+esc(c.id)+'">' +
+        '<div class="cp-head"><button type="button" class="cp-img" title="Changer l’image">'+compImageHtml(c, 64)+'<input type="file" class="cp-img-in" accept="image/*" hidden/></button>' +
+          '<div class="cp-title"><b>'+esc(compName(c))+'</b><span class="comp-st '+c.status+'">'+esc(COMP_STATUS[c.status][0])+'</span>' +
+          (c.featured ? '<span class="cp-feat">'+icon("check",12)+' Affichée en arrivant sur le site</span>' : '') + '</div></div>' +
+        compFormHtml("ec", c) +
+        '<div class="field-row" style="margin-top:10px">' +
+          '<label class="eq-check"><input type="checkbox" class="ec-feat"'+(c.featured ? ' checked' : '')+'/> Afficher en arrivant sur le site</label>' +
+          (c.imageUrl ? '<label class="eq-check"><input type="checkbox" class="ec-img-del"/> Retirer l’image</label>' : '') +
+          '<span style="flex:1"></span>' +
+          (!cats.length ? '<button class="btn btn-ghost btn-sm ec-del">'+icon("trash",14)+' Supprimer</button>' : '') +
+          '<button class="btn btn-primary btn-sm ec-save">'+icon("check",14)+' Enregistrer</button></div>' +
+        '<h4 class="cp-sub">Catégories ('+cats.length+')</h4>' +
+        cats.map(k => {
+          const d = state.data[k.id] || emptyCatData();
+          const nTeams = d.teams.length, nMatches = d.matches.length;
+          return '<div class="cp-cat" data-cat="'+esc(k.id)+'"><div class="field-row">'+catFields("kc", k)+'</div>' +
+            '<div class="field-row" style="margin-bottom:0"><input type="text" class="kc-ed" placeholder="Sous-titre sous « National Sports Association » (vide = nom de la compétition)" value="'+esc(k.editionLabel)+'" style="flex:2 1 300px"/>' +
+              '<span class="cp-count">'+nTeams+' équipe(s) · '+nMatches+' match(s)</span>' +
+              '<button class="btn btn-subtle btn-sm kc-open">Ouvrir</button>' +
+              (!nTeams && !nMatches ? '<button class="icon-btn danger kc-del" title="Supprimer la catégorie">'+icon("trash",15)+'</button>' : '') +
+              '<button class="btn btn-primary btn-sm kc-save">'+icon("check",14)+' Enregistrer</button></div></div>';
+        }).join("") +
+        '<div class="cp-cat cp-cat-new"><div class="field-row" style="margin-bottom:0">'+catFields("ak")+'<button class="btn btn-subtle btn-sm ak-add">'+icon("plus",14)+' Ajouter la catégorie</button></div></div>' +
+      '</div>';
+    }).join("");
+
+  /* ----- création ----- */
+  const nc = main.querySelector(".cp-new");
+  bindFormatToggle(nc, "ncc");
+  document.getElementById("nc-img").onchange = (e) => { const f = e.target.files[0]; document.getElementById("nc-img-name").textContent = f ? f.name.slice(0, 22) : "Image de la compétition"; };
+  document.getElementById("nc-add").onclick = async () => {
+    const v = cls => nc.querySelector(cls).value.trim();
+    const name = v(".nc-name"), season = v(".nc-season");
+    if (!name) { toast("Indiquez le nom de la compétition", "error"); return; }
+    const id = uniqueId(name + " " + season, x => !!compById(x));
+    let image = "";
+    const f = document.getElementById("nc-img").files[0];
+    if (f) { image = await uploadImageOrNull(f, "competitions"); if (!image) return; }
+    const ok = await run(db.insertCompetition({
+      id, name, season, status: nc.querySelector(".nc-status").value, description: v(".nc-desc"), image_url: image,
+      featured: !state.competitions.length, sort_order: (state.competitions.length + 1) * 10,
+    }), "Compétition non créée");
+    if (!ok) return;
+    const catName = v(".ncc-name") || name;
+    const catId = uniqueId(id + "-" + (v(".ncc-name") || "principale"), x => !!catById(x));
+    const ok2 = await run(db.insertCategory2({
+      id: catId, competition_id: id, name: catName, format: nc.querySelector(".ncc-format").value,
+      theme: nc.querySelector(".ncc-theme").value, qualifiers: Number(nc.querySelector(".ncc-q").value) || 2, sort_order: 10,
+    }), "Catégorie non créée");
+    toast(ok2 ? "Compétition créée" : "Compétition créée, mais pas sa catégorie", ok2 ? "success" : "error");
+    if (ok2) selectCategory(catId);
+    refreshCompetitions(main);
+  };
+
+  /* ----- chaque compétition ----- */
+  main.querySelectorAll(".cp-card").forEach(card => {
+    const c = compById(card.dataset.comp);
+    const v = cls => card.querySelector(cls).value.trim();
+    const imgIn = card.querySelector(".cp-img-in");
+    card.querySelector(".cp-img").onclick = (e) => { if (e.target !== imgIn) imgIn.click(); };
+    imgIn.onchange = async () => {
+      const f = imgIn.files[0]; if (!f) return;
+      const url = await uploadImageOrNull(f, "competitions"); if (!url) return;
+      if (await run(db.updateCompetition(c.id, { image_url: url }), "Image non enregistrée")) { toast("Image enregistrée", "success"); refreshCompetitions(main); }
+    };
+    card.querySelector(".ec-save").onclick = async () => {
+      const name = v(".ec-name");
+      if (!name) { toast("Le nom est obligatoire", "error"); return; }
+      const featured = card.querySelector(".ec-feat").checked;
+      const patch = { name, season: v(".ec-season"), status: card.querySelector(".ec-status").value, description: v(".ec-desc"), featured };
+      const del = card.querySelector(".ec-img-del");
+      if (del && del.checked) patch.image_url = "";
+      if (featured) for (const o of state.competitions.filter(o => o.id !== c.id && o.featured)) await run(db.updateCompetition(o.id, { featured: false }), "Mise en avant non modifiée");
+      if (await run(db.updateCompetition(c.id, patch), "Compétition non enregistrée")) {
+        toast(patch.status === "terminee" && c.status !== "terminee" ? "Compétition archivée : elle reste consultable dans les Archives" : "Compétition enregistrée", "success");
+        refreshCompetitions(main);
+      }
+    };
+    const delBtn = card.querySelector(".ec-del");
+    if (delBtn) delBtn.onclick = async () => {
+      if (!confirm("Supprimer la compétition « " + compName(c) + " » ?")) return;
+      if (await run(db.deleteCompetition(c.id), "Compétition non supprimée")) refreshCompetitions(main);
+    };
+
+    card.querySelectorAll(".cp-cat[data-cat]").forEach(row => {
+      const k = catById(row.dataset.cat);
+      bindFormatToggle(row, "kc");
+      row.querySelector(".kc-open").onclick = () => { selectCategory(k.id); state.tab = "manage-teams"; renderAll(); window.scrollTo(0, 0); };
+      row.querySelector(".kc-save").onclick = async () => {
+        const name = row.querySelector(".kc-name").value.trim();
+        if (!name) { toast("Le nom de la catégorie est obligatoire", "error"); return; }
+        const format = row.querySelector(".kc-format").value;
+        if (format !== k.format && (state.data[k.id] || emptyCatData()).matches.length &&
+            !confirm("Changer le format d’une catégorie qui a déjà des matchs ? Le classement sera recalculé.")) return;
+        const ok = await run(db.updateCategory2(k.id, {
+          name, format, theme: row.querySelector(".kc-theme").value,
+          qualifiers: Math.min(8, Math.max(1, Number(row.querySelector(".kc-q").value) || 2)),
+          edition_label: row.querySelector(".kc-ed").value.trim(),
+        }), "Catégorie non enregistrée");
+        if (ok) { toast("Catégorie enregistrée", "success"); refreshCompetitions(main); }
+      };
+      const kd = row.querySelector(".kc-del");
+      if (kd) kd.onclick = async () => {
+        if (!confirm("Supprimer la catégorie « " + k.name + " » ?")) return;
+        if (await run(db.deleteCategory2(k.id), "Catégorie non supprimée")) {
+          if (state.competition === k.id) { try { localStorage.removeItem("nsa_cat"); } catch (e) {} }
+          refreshCompetitions(main);
+        }
+      };
+    });
+    const nr = card.querySelector(".cp-cat-new");
+    bindFormatToggle(nr, "ak");
+    nr.querySelector(".ak-add").onclick = async () => {
+      const name = nr.querySelector(".ak-name").value.trim();
+      if (!name) { toast("Indiquez le nom de la catégorie", "error"); return; }
+      const id = uniqueId(c.id + "-" + name, x => !!catById(x));
+      const ok = await run(db.insertCategory2({
+        id, competition_id: c.id, name, format: nr.querySelector(".ak-format").value, theme: nr.querySelector(".ak-theme").value,
+        qualifiers: Number(nr.querySelector(".ak-q").value) || 2, sort_order: (catsOf(c.id).length + 1) * 10,
+      }), "Catégorie non créée");
+      if (ok) { toast("Catégorie ajoutée", "success"); refreshCompetitions(main); }
     };
   });
 }
@@ -2680,7 +3082,7 @@ async function renderEquipmentTab(main) {
    partners : vitrine publique. partner_details et partner_contracts : interne
    (partenariat, comptable, coordination, président, informatique). */
 const PARTNER_TIERS = { principal: "Partenaire principal", officiel: "Partenaire officiel", soutien: "Soutien", media: "Partenaire média" };
-const PARTNER_SCOPES = { ALL: "Les deux compétitions", HIGH_SCHOOL: "High School", UNIVERSITY: "University" };
+/* Portées : « toutes les compétitions » ou une catégorie précise (voir scopeLabel). */
 const CONTRACT_STATUS = { negociation: "En négociation", signe: "Signé", termine: "Terminé", annule: "Annulé" };
 let ptView = { q: "", tier: "", open: null };
 
@@ -2745,7 +3147,7 @@ async function renderPartnersAdminTab(main) {
     '<div class="panel"><h3>Ajouter un partenaire</h3>' +
       '<div class="field-row"><input type="text" id="pt-name" placeholder="Nom du partenaire" style="flex:2 1 240px"/>' +
         '<select id="pt-tier">'+Object.keys(PARTNER_TIERS).map(k => '<option value="'+k+'"'+(k === "officiel" ? " selected" : "")+'>'+PARTNER_TIERS[k]+'</option>').join("")+'</select>' +
-        '<select id="pt-scope">'+Object.keys(PARTNER_SCOPES).map(k => '<option value="'+k+'">'+PARTNER_SCOPES[k]+'</option>').join("")+'</select></div>' +
+        '<select id="pt-scope">'+scopeOptionsHtml("ALL")+'</select></div>' +
       '<div class="field-row"><input type="text" id="pt-site" placeholder="Site web (https://…)"/><input type="text" id="pt-desc" placeholder="Phrase de présentation (facultatif)" style="flex:2 1 260px"/></div>' +
       '<div class="field-row" style="margin:0;align-items:center"><label class="pt-file">Logo <input type="file" id="pt-logo" accept="image/*"/></label>' +
         '<label class="pt-check"><input type="checkbox" id="pt-visible" checked/> Afficher sur le site public</label>' +
@@ -2789,7 +3191,7 @@ async function renderPartnersAdminTab(main) {
     const left = next ? daysUntil(next.end_date) : null;
     return '<div class="pt-row'+(open ? ' open' : '')+'" data-id="'+p.id+'">' +
       '<div class="pt-head">' + partnerLogoHtml(p, 44) +
-        '<div class="pt-info"><b>'+esc(p.name)+'</b><span>'+esc(PARTNER_TIERS[p.tier])+' · '+esc(PARTNER_SCOPES[p.scope])+' · '+ks.length+' contrat(s)' +
+        '<div class="pt-info"><b>'+esc(p.name)+'</b><span>'+esc(PARTNER_TIERS[p.tier])+' · '+esc(scopeLabel(p.scope))+' · '+ks.length+' contrat(s)' +
           (left != null ? (left < 0 ? ' · <em class="pt-late">contrat terminé</em>' : left <= 30 ? ' · <em class="pt-late">fin dans '+left+' j</em>' : ' · fin le '+fmtShortDate(next.end_date)) : '') + '</span></div>' +
         '<span class="st-badge'+(p.visible ? ' on' : '')+'">'+(p.visible ? 'Sur le site' : 'Masqué')+'</span>' +
         '<button class="btn btn-subtle btn-sm pt-toggle">'+(open ? 'Fermer' : 'Dossier')+'</button>' +
@@ -2800,7 +3202,7 @@ async function renderPartnersAdminTab(main) {
           '<h4>Fiche publique</h4>' +
           '<div class="field-row"><input type="text" class="f-name" value="'+esc(p.name)+'" style="flex:2 1 220px"/>' +
             '<select class="f-tier">'+Object.keys(PARTNER_TIERS).map(k => '<option value="'+k+'"'+(k === p.tier ? " selected" : "")+'>'+PARTNER_TIERS[k]+'</option>').join("")+'</select>' +
-            '<select class="f-scope">'+Object.keys(PARTNER_SCOPES).map(k => '<option value="'+k+'"'+(k === p.scope ? " selected" : "")+'>'+PARTNER_SCOPES[k]+'</option>').join("")+'</select></div>' +
+            '<select class="f-scope">'+scopeOptionsHtml(p.scope)+'</select></div>' +
           '<div class="field-row"><input type="text" class="f-site" value="'+esc(p.website)+'" placeholder="Site web"/><input type="text" class="f-desc" value="'+esc(p.description)+'" placeholder="Présentation" style="flex:2 1 260px"/></div>' +
           '<div class="field-row" style="align-items:center"><label class="pt-file">Changer le logo <input type="file" class="f-logo" accept="image/*"/></label>' +
             '<label class="pt-check"><input type="checkbox" class="f-visible"'+(p.visible ? " checked" : "")+'/> Afficher sur le site public</label>' +
@@ -2979,7 +3381,7 @@ async function renderNewsAdminTab(main) {
     '</div>' +
     '<div class="panel" id="na-editor"><h3>'+(editing ? 'Modifier l’article' : 'Écrire un article')+'</h3>' +
       '<div class="field-row"><input type="text" id="na-title" placeholder="Titre" value="'+esc(e.title)+'" style="flex:3 1 300px"/>' +
-        '<select id="na-scope">'+Object.keys(PARTNER_SCOPES).map(k => '<option value="'+k+'"'+(k === e.scope ? " selected" : "")+'>'+PARTNER_SCOPES[k]+'</option>').join("")+'</select></div>' +
+        '<select id="na-scope">'+scopeOptionsHtml(e.scope)+'</select></div>' +
       '<div class="field-row"><input type="text" id="na-summary" placeholder="Résumé en une phrase (affiché sur la carte)" value="'+esc(e.summary)+'" style="flex:1"/></div>' +
       '<textarea id="na-body" rows="9" placeholder="Texte de l’article. Laissez une ligne vide entre deux paragraphes.">'+esc(e.body)+'</textarea>' +
       '<div class="field-row" style="margin-top:12px;align-items:center">' +
@@ -3002,7 +3404,7 @@ async function renderNewsAdminTab(main) {
         const st = stateOf(n);
         return '<div class="manage-row" data-id="'+n.id+'"><div class="left">' +
           (n.cover_url ? '<img class="na-thumb" src="'+n.cover_url+'" alt=""/>' : '<div class="na-thumb empty">NSA</div>') +
-          '<div style="min-width:0"><b>'+(n.pinned ? '★ ' : '')+esc(n.title)+'</b><div class="eq-sub">'+newsDate(n.published_at)+' · '+esc(PARTNER_SCOPES[n.scope])+(n.author_name ? ' · '+esc(n.author_name) : '')+'</div></div></div>' +
+          '<div style="min-width:0"><b>'+(n.pinned ? '★ ' : '')+esc(n.title)+'</b><div class="eq-sub">'+newsDate(n.published_at)+' · '+esc(scopeLabel(n.scope))+(n.author_name ? ' · '+esc(n.author_name) : '')+'</div></div></div>' +
           '<div class="eq-actions"><span class="st-badge'+st[1]+'">'+st[0]+'</span><button class="icon-btn na-edit" title="Modifier">'+icon("edit",15)+'</button><button class="icon-btn danger na-del" title="Supprimer">'+icon("trash",15)+'</button></div></div>';
       }).join("") + '</div>' : '<p class="empty-note">Aucun article.</p>') +
     '</div>' +
@@ -3152,9 +3554,9 @@ async function renderFinanceTab(main) {
         '<select id="fe-method" style="flex:0 0 160px">'+Object.keys(PAY_METHODS).map(k => '<option value="'+k+'"'+(k === f.payment_method ? " selected" : "")+'>'+PAY_METHODS[k]+'</option>').join("")+'</select>' +
         '<input type="text" id="fe-ref" placeholder="N° reçu / facture" value="'+esc(f.reference)+'"/></div>' +
       '<div class="field-row" style="margin:0"><select id="fe-team"><option value="">Équipe (facultatif)</option>' +
-          COMPS.map(c => '<optgroup label="'+(c === "HIGH_SCHOOL" ? "High School" : "University")+'">'+state.data[c].teams.map(t => '<option value="'+t.id+'"'+(t.id === f.team_id ? " selected" : "")+'>'+esc(t.name)+'</option>').join("")+'</optgroup>').join("") + '</select>' +
+          COMPS.filter(c => state.data[c] && state.data[c].teams.length).map(c => '<optgroup label="'+esc(compFullLabel(c))+'">'+state.data[c].teams.map(t => '<option value="'+t.id+'"'+(t.id === f.team_id ? " selected" : "")+'>'+esc(t.name)+'</option>').join("")+'</optgroup>').join("") + '</select>' +
         '<select id="fe-partner"><option value="">Partenaire (facultatif)</option>'+partners.map(p => '<option value="'+p.id+'"'+(p.id === f.partner_id ? " selected" : "")+'>'+esc(p.name)+'</option>').join("")+'</select>' +
-        '<select id="fe-scope">'+Object.keys(PARTNER_SCOPES).map(k => '<option value="'+k+'"'+(k === f.scope ? " selected" : "")+'>'+PARTNER_SCOPES[k]+'</option>').join("")+'</select>' +
+        '<select id="fe-scope">'+scopeOptionsHtml(f.scope)+'</select>' +
         '<input type="text" id="fe-notes" placeholder="Note" value="'+esc(f.notes)+'"/>' +
         '<button class="btn btn-primary" id="fe-save">'+icon("check",15)+' Enregistrer</button>' +
         (editing ? '<button class="btn btn-ghost" id="fe-cancel">Annuler</button>' : '') + '</div>' +
@@ -3225,7 +3627,7 @@ async function renderFinanceTab(main) {
     const lines = [["Date","Type","Catégorie","Libellé","Montant","Devise","Statut","Paiement","Référence","Équipe","Partenaire","Compétition","Note"].map(cell).join(";")];
     list.forEach(e => lines.push([e.entry_date, e.kind === "recette" ? "Recette" : "Dépense", catOf(e.category_id).name, e.label,
       String(e.amount).replace(".", ","), e.currency, e.status === "paye" ? "Payé" : "Attendu", PAY_METHODS[e.payment_method], e.reference,
-      teamName(e.team_id), partnerName(e.partner_id), PARTNER_SCOPES[e.scope], e.notes].map(cell).join(";")));
+      teamName(e.team_id), partnerName(e.partner_id), scopeLabel(e.scope), e.notes].map(cell).join(";")));
     const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
     a.download = "NSA-finances-" + from.replace("0000-01-01", "debut") + "-" + to.replace("9999-12-31", "fin") + ".csv";
@@ -3472,7 +3874,7 @@ async function fillDashboardInbox() {
 const LOG_TABLES = {
   teams: "Équipes", players: "Joueurs", ties: "Tableau et scores", sliders: "Slider", settings: "Réglages",
   staff: "Cadres", comptes: "Comptes", auth: "Connexion", matches: "Calendrier", equipment: "Équipements",
-  equipment_moves: "Sorties et retours", equipment_categories: "Catégories d'équipement", partners: "Partenaires",
+  equipment_moves: "Sorties et retours", competitions: "Compétitions", competition_categories: "Catégories de compétition", equipment_categories: "Catégories d'équipement", partners: "Partenaires",
   partner_details: "Contacts partenaires", partner_contracts: "Contrats", news: "Actualités",
   finance_entries: "Finances", finance_categories: "Catégories financières", contact_messages: "Messages", announcements: "Annonces",
 };
@@ -3581,6 +3983,95 @@ async function renderJournalTab(main, keepRows) {
 
 /* ---------------- FICHE D'ÉQUIPE : BILAN ----------------
    Calculé à partir des scores du tableau : rien à saisir en plus. */
+/* Tous les résultats d'une catégorie : manches jouées du tableau, puis matchs
+   hors tableau (championnat, groupes, amicaux) dont le score est saisi. */
+function categoryResults(catId) {
+  const d = state.data[catId || state.competition];
+  const out = [];
+  if (!d) return out;
+  ["round16", "qf", "sf", "final"].forEach(r => d.bracket[r].forEach(tie => {
+    const legs = tie.isSingleMatch ? [[tie.leg1, ""]] : [[tie.leg1, "leg1"], [tie.leg2, "leg2"]];
+    legs.forEach(([leg, lbl]) => {
+      if (legComplete(leg) && tie.teamAId && tie.teamBId)
+        out.push({ kind: "tie", round: r, leg: lbl, aId: tie.teamAId, bId: tie.teamBId, sa: Number(leg.scoreA), sb: Number(leg.scoreB) });
+    });
+  }));
+  d.matches.filter(m => !m.tieId && m.scoreA != null && m.scoreB != null && m.status !== "annule" && m.teamAId && m.teamBId)
+    .sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt))
+    .forEach(m => out.push({ kind: "match", match: m, aId: m.teamAId, bId: m.teamBId, sa: Number(m.scoreA), sb: Number(m.scoreB), date: m.startsAt }));
+  return out;
+}
+/* Classement : victoire 3 pts, nul 1, défaite 0 ; à égalité, différence de buts,
+   puis buts marqués. Format « groupes » : un classement par groupe, avec les
+   matchs hors tableau seulement (le tableau final vient après). */
+function computeStandings(catId) {
+  catId = catId || state.competition;
+  const d = state.data[catId], cat = catById(catId) || {};
+  if (!d) return [];
+  const fmt = cat.format || "elimination";
+  const res = categoryResults(catId).filter(r => fmt !== "groupes" || r.kind === "match");
+  const build = teams => {
+    const rows = teams.map(tm => ({ team: tm, p: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, pts: 0, form: [] }));
+    const by = new Map(rows.map(r => [r.team.id, r]));
+    res.forEach(r => {
+      const A = by.get(r.aId), B = by.get(r.bId);
+      if (!A || !B) return;
+      [[A, r.sa, r.sb], [B, r.sb, r.sa]].forEach(([row, f, a]) => {
+        row.p++; row.gf += f; row.ga += a;
+        if (f > a) { row.w++; row.pts += 3; row.form.push("W"); }
+        else if (f === a) { row.d++; row.pts += 1; row.form.push("D"); }
+        else { row.l++; row.form.push("L"); }
+      });
+    });
+    rows.sort((x, y) => y.pts - x.pts || (y.gf - y.ga) - (x.gf - x.ga) || y.gf - x.gf || x.team.name.localeCompare(y.team.name));
+    let rank = 0, prev = null;
+    rows.forEach((r, i) => { const k = r.pts + "/" + (r.gf - r.ga) + "/" + r.gf; if (k !== prev) rank = i + 1; prev = k; r.rank = rank; });
+    return rows;
+  };
+  if (fmt === "groupes") {
+    const groups = Array.from(new Set(d.teams.map(tm => tm.group || ""))).sort((a, b) => (a === "") - (b === "") || a.localeCompare(b));
+    return groups.map(g => ({ group: g, rows: build(d.teams.filter(tm => (tm.group || "") === g)) }));
+  }
+  return [{ group: null, rows: build(d.teams) }];
+}
+function teamRank(team) {
+  for (const tbl of computeStandings()) {
+    const r = tbl.rows.find(x => x.team.id === team.id);
+    if (r) return { rank: r.rank, pts: r.pts, played: r.p, group: tbl.group };
+  }
+  return null;
+}
+function standingsTableHtml(tbl, qualifiers, compact) {
+  const formLetter = { W: t("ts_w1"), D: t("ts_d1"), L: t("ts_l1") }, formCls = { W: "win", D: "draw", L: "loss" };
+  return '<table class="st-table'+(compact ? ' compact' : '')+'"><thead><tr><th>#</th><th class="l">'+t("team")+'</th>' +
+    '<th title="'+esc(t("ts_played"))+'">'+t("sh_p")+'</th><th>'+t("sh_w")+'</th><th>'+t("sh_d")+'</th><th>'+t("sh_l")+'</th>' +
+    '<th class="st-hide-sm">'+t("sh_gf")+'</th><th class="st-hide-sm">'+t("sh_ga")+'</th><th>'+t("sh_gd")+'</th><th>'+t("sh_pts")+'</th>' +
+    '<th class="st-hide-sm l">'+t("ts_form")+'</th></tr></thead><tbody>' +
+    tbl.rows.map(r => {
+      const gd = r.gf - r.ga;
+      return '<tr class="'+(qualifiers && r.rank <= qualifiers && r.p ? 'st-q' : '')+'" data-team="'+esc(r.team.id)+'"><td class="st-rk">'+r.rank+'</td>' +
+        '<td class="l"><span class="st-team">'+crestHtml(r.team, 26)+'<span>'+esc(r.team.name)+'</span></span></td>' +
+        '<td>'+r.p+'</td><td>'+r.w+'</td><td>'+r.d+'</td><td>'+r.l+'</td>' +
+        '<td class="st-hide-sm">'+r.gf+'</td><td class="st-hide-sm">'+r.ga+'</td><td>'+(gd > 0 ? '+' : '')+gd+'</td><td class="st-pts">'+r.pts+'</td>' +
+        '<td class="st-hide-sm l"><span class="ts-form">'+r.form.slice(-5).map(f => '<i class="'+formCls[f]+'">'+formLetter[f]+'</i>').join("")+'</span></td></tr>';
+    }).join("") + '</tbody></table>';
+}
+function renderStandingsTab(main) {
+  const cat = curCat(), tables = computeStandings();
+  const any = tables.some(tbl => tbl.rows.some(r => r.p));
+  const q = cat.format === "groupes" ? cat.qualifiers : 0;
+  main.innerHTML =
+    '<div class="section-title"><span class="dot">'+icon("trophy",16)+'</span>'+esc(compLabel())+' \u00b7 '+t("tab_standings")+'</div>' +
+    (!tables.length || !tables.some(tbl => tbl.rows.length) ? '<div class="panel"><p class="empty-note" style="margin:0">'+t("st_no_team")+'</p></div>' :
+      tables.map(tbl => '<div class="panel st-panel">' +
+        (tbl.group !== null ? '<h3>'+(tbl.group ? t("group")+' '+esc(tbl.group) : t("no_group"))+'</h3>' : '') +
+        '<div class="st-scroll">'+standingsTableHtml(tbl, q && tbl.group ? q : 0)+'</div></div>').join("")) +
+    (!any && tables.length ? '<p class="desc" style="margin-top:-6px">'+t("st_no_result")+'</p>' : '') +
+    '<p class="st-legend">'+t("st_legend")+(q ? ' '+t("st_legend_q").replace("{n}", q) : '')+
+      (cat.format === "elimination" ? ' '+t("st_legend_ko") : '')+'</p>';
+  main.querySelectorAll("tr[data-team]").forEach(tr => tr.onclick = () => { state.tab = "teams"; state.selectedTeamId = tr.dataset.team; renderAll(); window.scrollTo(0, 0); });
+}
+
 /* Effectif réel (sans les fiches séparées de la liste des buteurs/passeurs). */
 function squadOf(team) { return team.players.filter(p => !p.isScorer && !p.isAssister); }
 
@@ -3687,18 +4178,30 @@ function teamStats(team) {
     else if (winner === team.id) st.status = r === "final" ? "champion" : "qualified";
     else st.status = "running";
   }));
+  /* Matchs hors tableau (championnat, groupes) avec score. */
+  cur().matches.filter(m => !m.tieId && m.scoreA != null && m.scoreB != null && m.status !== "annule" && (m.teamAId === team.id || m.teamBId === team.id))
+    .sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt))
+    .forEach(m => {
+      const isA = m.teamAId === team.id;
+      const f = Number(isA ? m.scoreA : m.scoreB), a = Number(isA ? m.scoreB : m.scoreA);
+      st.played++; st.gf += f; st.ga += a;
+      if (f > a) st.w++; else if (f === a) st.d++; else st.l++;
+      st.results.push({ round: null, leg: "", label: (team.group && catFormat() === "groupes" ? t("group") + " " + team.group : fmtShortDate(m.startsAt.slice(0, 10))), opp: findTeam(isA ? m.teamBId : m.teamAId), f, a, date: m.startsAt });
+    });
   return st;
 }
 function teamStageLabel(st) {
-  if (!st.stage) return t("ts_not_in");
+  if (!st.stage) return hasBracket() ? t("ts_not_in") : t("ts_league");
   const r = t("ts_r_" + st.stage);
   if (st.status === "champion") return t("ts_champion");
   if (st.status === "out") return t("ts_out") + " " + r;
   if (st.status === "qualified") return t("ts_qualified") + " " + r;
   return t("ts_running") + " · " + r;
 }
+function rankOrd(n) { return LANG === "en" ? n + (n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th","st","nd","rd"][n % 10] || "th") : n + (n === 1 ? "er" : "e"); }
 function teamSummaryHtml(team) {
   const st = teamStats(team);
+  const rk = teamRank(team);
   const diff = st.gf - st.ga;
   /* Meilleur buteur : liste officielle des buteurs, sinon effectif. */
   const pool = team.players.filter(p => p.isScorer).length ? team.players.filter(p => p.isScorer) : team.players;
@@ -3715,6 +4218,7 @@ function teamSummaryHtml(team) {
   return '<div class="team-summary">' +
     '<div class="ts-badges">' +
       '<span class="ts-stage ts-'+st.status+'">'+esc(teamStageLabel(st))+'</span>' +
+      (rk && rk.played ? '<span class="ts-rank">'+(rk.group ? t("group")+' '+esc(rk.group)+' \u00b7 ' : '')+rankOrd(rk.rank)+' \u00b7 '+rk.pts+' '+t("sh_pts").toLowerCase()+'</span>' : '') +
       (form.length ? '<span class="ts-form" title="'+esc(t("ts_form"))+'">'+form.map(f => '<i class="'+f[1]+'">'+formLetter[f[0]]+'</i>').join("")+'</span>' : '') +
     '</div>' +
     '<div class="ts-grid">' +
@@ -3729,7 +4233,7 @@ function teamSummaryHtml(team) {
       '<div class="ts-box"><h4>'+t("ts_results")+'</h4>' +
         (st.results.length ? st.results.slice().reverse().map(r =>
           '<div class="ts-res"><span class="ts-dot '+(r.f > r.a ? "win" : r.f === r.a ? "draw" : "loss")+'"></span>' +
-          '<span class="ts-res-txt">'+esc(roundLabel(r.round))+(r.leg ? ' · '+t(r.leg) : '')+' · '+esc(r.opp ? r.opp.name : t("tbd"))+'</span><b>'+r.f+' - '+r.a+'</b></div>').join("") +
+          '<span class="ts-res-txt">'+esc(r.label || roundLabel(r.round))+(r.leg ? ' · '+t(r.leg) : '')+' · '+esc(r.opp ? r.opp.name : t("tbd"))+'</span><b>'+r.f+' - '+r.a+'</b></div>').join("") +
           st.pens.map(p => '<div class="ts-res"><span class="ts-dot '+(p.f > p.a ? "win" : "loss")+'"></span><span class="ts-res-txt">'+t("ts_pens")+' · '+esc(roundLabel(p.round))+'</span><b>'+p.f+' - '+p.a+'</b></div>').join("")
           : '<p class="empty-note" style="margin:0">'+t("ts_no_match")+'</p>') +
       '</div>' +
@@ -3747,11 +4251,12 @@ function teamSummaryHtml(team) {
 
 /* ---------------- ESPACE CADRES : TABLEAU DE BORD ---------------- */
 const TAB_HELP = {
+  "competitions-admin": "Créer les compétitions, leurs catégories et leur format ; archiver les éditions terminées.",
   "bracket":       "Saisir les scores et suivre le tableau final.",
   "manage-teams":  "Équipes, joueurs, buteurs et passeurs.",
   "sliders-admin": "Photos et messages du slider de l'accueil.",
   "settings":      "Logo, adresse, réseaux sociaux, noms d'édition.",
-  "calendar-admin":"Dates, heures et terrains des matchs.",
+  "calendar-admin":"Dates, heures et terrains des matchs ; scores des matchs hors tableau.",
   "equipment":     "Inventaire, sorties et retours du matériel.",
   "partners-admin":"Partenaires, contacts et contrats.",
   "news-admin":    "Articles du site et réseaux sociaux.",
@@ -4025,7 +4530,7 @@ function renderAll() {
   const main = document.getElementById("main");
 
   const bannerHtml = isStaff()
-    ? '<div class="admin-banner">'+icon("settings",15)+' Espace cadres \u2014 <b>'+esc(posteLabel(state.staff.poste))+'</b>'+(state.staff.fullName ? ' \u00b7 '+esc(state.staff.fullName) : '')+' \u2014 compétition <b>'+esc(compLabel())+'</b>. Les visiteurs ne voient pas ces outils.<span class="save-state" id="save-state">Enregistré</span></div>'
+    ? '<div class="admin-banner">'+icon("settings",15)+' Espace cadres \u2014 <b>'+esc(posteLabel(state.staff.poste))+'</b>'+(state.staff.fullName ? ' \u00b7 '+esc(state.staff.fullName) : '')+' \u2014 compétition <b>'+esc(compFullLabel())+'</b>'+(curComp().status === "terminee" ? ' (archive)' : '')+'. Les visiteurs ne voient pas ces outils.<span class="save-state" id="save-state">Enregistré</span></div>'
     : "";
 
   main.innerHTML = bannerHtml + '<div id="tab-content"></div>';
@@ -4035,6 +4540,8 @@ function renderAll() {
   if (state.tab === "home") renderHome(content);
   else if (state.tab === "teams") renderTeamsTab(content);
   else if (state.tab === "calendar") renderCalendarTab(content);
+  else if (state.tab === "standings") renderStandingsTab(content);
+  else if (state.tab === "competitions-admin" && canTab("competitions-admin")) renderCompetitionsAdminTab(content);
   else if (state.tab === "calendar-admin" && canTab("calendar-admin")) renderCalendarAdminTab(content);
   else if (state.tab === "equipment" && canTab("equipment")) renderEquipmentTab(content);
   else if (state.tab === "partners-admin" && canTab("partners-admin")) renderPartnersAdminTab(content);
@@ -4083,6 +4590,8 @@ function subscribeRealtime() {
     .on("postgres_changes", { event: "*", schema: "public", table: "sliders" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "settings" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "matches" }, scheduleReload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "competitions" }, scheduleReload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "competition_categories" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "partners" }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "news" }, () => { newsPublic = { items: [], done: false, loaded: false, openId: newsPublic.openId }; scheduleReload(); })
     .subscribe();
